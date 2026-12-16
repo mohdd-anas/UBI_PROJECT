@@ -72,8 +72,9 @@ def test_images_are_inspected_as_one_page(demo_world, login_as):
     assert "NO_TEXT_FOUND" in {w["code"] for w in page["warnings"]}
 
 
-def test_ready_is_never_searchable_while_pipeline_has_placeholder_stages(demo_world, login_as):
-    """TEMPORARY development state: READY = pipeline ran to the end; not yet searchable."""
+def test_ready_means_indexed_and_searchable(demo_world, login_as):
+    """Final semantics (Phase 5): READY is set only by publish after the index stage
+    committed, so a READY document has chunks and is searchable."""
     from app.jobs.stages import PIPELINE_SEARCHABLE, PLACEHOLDER_STAGES
 
     asha, juniper = login_as("asha@ledgerline.demo"), demo_world["clients"][JUNIPER]
@@ -81,8 +82,9 @@ def test_ready_is_never_searchable_while_pipeline_has_placeholder_stages(demo_wo
     run_worker_until_idle()
     s = status(asha, juniper, doc)
     assert s["status"] == "READY"
-    assert "index" in PLACEHOLDER_STAGES and PIPELINE_SEARCHABLE is False
-    assert s["searchable"] is False and s["pipeline_placeholders"] == PLACEHOLDER_STAGES
+    assert PLACEHOLDER_STAGES == [] and PIPELINE_SEARCHABLE is True
+    assert s["searchable"] is True and s["pipeline_placeholders"] == []
+    assert db_scalar("SELECT count(*) FROM chunks WHERE document_id = :d", d=doc) > 0
 
 
 def test_document_is_not_ready_when_indexing_has_not_succeeded(demo_world, login_as, settings_override):
@@ -93,6 +95,7 @@ def test_document_is_not_ready_when_indexing_has_not_succeeded(demo_world, login
     s = status(asha, juniper, doc)
     assert s["status"] == "QUEUED" and s["completed_stages"] == ["inspect", "extract", "structure"]
     assert s["searchable"] is False and ("READY", None) not in events(doc)
+    assert db_scalar("SELECT count(*) FROM chunks WHERE document_id = :d", d=doc) == 0
 
 
 def test_processing_phase_labels(demo_world, login_as):

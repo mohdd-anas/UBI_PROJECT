@@ -17,11 +17,9 @@ Public processing phases (documents.current_stage -> phase shown to users):
 and only the runner's final publish step sets READY, after EVERY stage (including
 index) has succeeded.
 
-TEMPORARY (development only): stages with implemented=False are placeholders that
-do nothing yet (after Phase 4: index only). While any placeholder remains, READY means "the pipeline ran to the
-end", NOT "searchable": PIPELINE_SEARCHABLE is False and the API reports
-searchable=false for every document. Search (Phase 5) must filter
-documents.status = 'READY' and relies on index being real by then.
+Since Phase 5 every stage is real: READY means the document's chunks are indexed and
+published, so it is searchable. Search filters documents.status = 'READY' inside the SQL,
+so a document whose index stage has not committed (or failed) is never searchable.
 """
 
 import io
@@ -236,27 +234,61 @@ def structure_write(conn: Connection, doc: Row, computed) -> None:
     replace_structure(conn, doc, result, ms)
 
 
-# ------------------------------------------------------------------ placeholders
+# ------------------------------------------------------------------ index (real, Phase 5)
 
 
-def _not_yet_implemented_compute(doc: Row, data: bytes, ctx: StageContext | None = None) -> None:
-    return None
+def index_load(conn: Connection, doc: Row) -> dict:
+    pages = structure_load(conn, doc)
+    meta = conn.execute(
+        text(
+            "SELECT d.filename, s.result FROM documents d "
+            "LEFT JOIN document_structures s ON s.document_id = d.id AND s.firm_id = d.firm_id AND s.client_id = d.client_id "
+            "WHERE d.id = :d AND d.firm_id = :f AND d.client_id = :c"
+        ),
+        {"d": doc.id, "f": doc.firm_id, "c": doc.client_id},
+    ).one()
+    return {"pages": pages, "filename": meta.filename, "structured": meta.result}
 
 
-def _not_yet_implemented_write(conn: Connection, doc: Row, result: None) -> None:
-    return None
+def index_compute(doc: Row, data: bytes, ctx: StageContext | None = None):
+    """Chunks (clauses, table rows, fact cards) + local embeddings. No DB, no external API."""
+    from app.indexing.chunks import build_chunks
+    from app.indexing.embed import get_embedder
+    from app.jobs.errors import LeaseLost, TransientError
+
+    inputs = (ctx.inputs if ctx else None) or {}
+    if not inputs.get("pages") or any(p["layout"] is None for p in inputs["pages"]):
+        raise TransientError("EXTRACTION_MISSING", "page layouts are missing; extraction must run first")
+    try:
+        chunks = build_chunks(inputs["pages"], inputs["structured"], inputs["filename"])
+        embedder = get_embedder()
+        vectors = embedder.passages([c.embed_text for c in chunks]) if chunks else []
+    except LeaseLost:
+        raise
+    except Exception as exc:  # model load / runtime problems: bounded retries, then FAILED (INDEXING)
+        raise TransientError("INDEXING_ERROR", f"{type(exc).__name__}: {exc}") from exc
+    if ctx:
+        ctx.heartbeat()
+    return chunks, vectors, embedder.model
+
+
+def index_write(conn: Connection, doc: Row, computed) -> None:
+    from app.indexing.store import replace_chunks
+
+    chunks, vectors, model = computed
+    replace_chunks(conn, doc, chunks, vectors, model)
 
 
 STAGES: list[Stage] = [
     Stage("inspect", "EXTRACTING", "EXTRACTION", inspect_compute, inspect_write),
     Stage("extract", "EXTRACTING", "EXTRACTION", extract_compute, extract_write),
     Stage("structure", "STRUCTURING", "EXTRACTION", structure_compute, structure_write, load=structure_load),
-    Stage("index", "INDEXING", "INDEXING", _not_yet_implemented_compute, _not_yet_implemented_write,
-          implemented=False),  # Phase 5
+    Stage("index", "INDEXING", "INDEXING", index_compute, index_write, load=index_load),
 ]
 STAGE_NAMES = [s.name for s in STAGES]
 STAGE_PHASE = {s.name: s.phase for s in STAGES}
 
-# True only when every stage is real. Until then no document is searchable, even if READY.
+# True only when every stage is real (true since Phase 5). Kept as a guard: if a stage were
+# ever stubbed out again, READY documents would be reported as not searchable.
 PIPELINE_SEARCHABLE = all(s.implemented for s in STAGES)
 PLACEHOLDER_STAGES = [s.name for s in STAGES if not s.implemented]

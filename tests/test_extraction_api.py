@@ -69,7 +69,7 @@ def test_export_contract(docs, login_as):
     assert r.status_code == 200 and r.headers["cache-control"] == "private, no-store"
     body = r.json()
     assert body["schema"] == "practicedesk.extraction_export/1"
-    assert body["document"]["document_id"] == docs["photo"] and body["document"]["searchable"] is False
+    assert body["document"]["document_id"] == docs["photo"] and body["document"]["searchable"] is True
     assert body["structured"]["schema"] == "practicedesk.structured/1"  # Phase 4 structured result
     assert body["structured"]["document_id"] == docs["photo"]
     assert body["summary"]["methods"] == {"ocr": 1} and body["summary"]["rotation_corrected_pages"] == [1]

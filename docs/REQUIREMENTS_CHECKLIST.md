@@ -5,24 +5,19 @@ what automated tests or a recorded manual run demonstrate.
 
 Legend: **DONE** (implemented + tested) · **PARTIAL** (some of it works; gap stated) · **TODO**
 
-Last updated: Phase 4 (structured document / invoice extraction and reconciliation).
+Last updated: Phase 5 (indexing, retrieval, grounded answers, citations).
 
-## Temporary development behaviour (must be removed before submission)
+## READY semantics (final since Phase 5)
 
-> **READY currently means "every pipeline stage ran", not "searchable".**
-> `inspect`, `extract` (Phase 3) and `structure` (Phase 4) are real: READY now also means
-> structured fields, line items and reconciliation warnings are stored and inspectable.
-> Only the `index` stage (Phase 5) is still a placeholder (`implemented=False` in
-> `backend/app/jobs/stages.py`). While any placeholder exists, `PIPELINE_SEARCHABLE` is `False` and the status API reports
-> `searchable: false` for every document, including READY ones.
->
-> Final semantics (enforced by the runner today, completed when indexing exists):
-> `QUEUED → PROCESSING (EXTRACTING → STRUCTURING → INDEXING) → READY`, where READY is
-> set **only** by the final publish step after the index stage succeeds, atomically
-> with the client's `index_version` bump. Search (Phase 5) **must** filter
-> `documents.status = 'READY'`, and partially indexed documents must never be READY.
-> Tests: `test_ready_is_never_searchable_while_pipeline_has_placeholder_stages`,
-> `test_document_is_not_ready_when_indexing_has_not_succeeded`.
+> `QUEUED → PROCESSING (EXTRACTING → STRUCTURING → INDEXING) → READY | FAILED`.
+> READY is set **only** by the publish step after the index stage committed its chunks and
+> embeddings, in one transaction with the client's `index_version` bump. Every retrieval
+> statement joins `documents` and filters `status = 'READY'` together with `firm_id` and
+> `client_id`, so chunks of a document that is not READY (queued, failed, or being
+> reprocessed) are never returned even if they exist. The Phase 2–4 temporary state
+> (READY but `searchable: false`) is gone: `PLACEHOLDER_STAGES == []`, `PIPELINE_SEARCHABLE`.
+> Tests: `test_ready_means_indexed_and_searchable`, `test_document_is_not_ready_when_indexing_has_not_succeeded`,
+> `test_only_ready_documents_are_searchable`, `test_failed_indexing_keeps_older_documents_searchable`.
 
 ## Tenancy and access control (weight 20%; cross-firm isolation is pass/fail)
 
@@ -34,14 +29,14 @@ Last updated: Phase 4 (structured document / invoice extraction and reconciliati
 | Owner/admin create client workspaces and assign accountants | DONE | `test_only_owner_or_admin_manages_clients_and_members`, assignment tests |
 | Invite people | DONE (API; link shown to admin, no email sending) | `test_auth_and_invites.py` |
 | Accountants switch among assigned clients only | DONE (API) | `test_client_list_shows_only_accessible_clients` |
-| Client users upload/chat only in their own workspace | PARTIAL — upload done; chat not built | `test_client_user_belongs_to_one_workspace`, document access tests |
+| Client users upload/chat only in their own workspace | DONE (API; UI pending) | `test_client_user_belongs_to_one_workspace`, document access tests, query route uses the same client dependency |
 | Server-side boundaries for files and status | DONE | `tests/test_documents_access.py` |
 | Server-side boundaries for extracted pages, layout, page images, extraction export | DONE | `tests/test_extraction_api.py` (other firm, unassigned, assigned, client user, swapped client ID, unauthenticated) |
 | Server-side boundaries for structured extraction (`/structured`, export) | DONE | `tests/test_structured_api.py` (assigned, owner, client user → 200; unassigned, other firm → 403; swapped client ID → same 403 as a missing ID; no session → 401) |
-| Server-side boundaries for chat history, search, citation links | TODO (features not built; same dependency will be used) | route-guard test covers new routes automatically |
+| Server-side boundaries for chat history, search, citation links | DONE | `tests/test_query_api.py`: `test_unassigned_and_other_firm_users_cannot_query`, `test_document_filter_must_belong_to_the_authorized_client`, `test_citation_links_open_only_for_authorized_users`, `test_history_lists_only_own_queries_in_this_client`, `test_search_sql_is_scoped_to_firm_and_client`; route-guard test |
 | Unassigned same-firm member denied a client link | DONE | access matrix |
 | Other-firm member denied a client link | DONE | access matrix |
-| Switching clients does not reuse chat context | TODO (chat) | — |
+| Switching clients does not reuse chat context | DONE — no conversation memory is fed to the answerer; an optional `follow_up_to` must be the caller's own query in the same client | `test_follow_up_is_bound_to_user_and_client`, `test_switching_clients_does_not_carry_evidence` |
 | Active firm and client clear in the UI | TODO (frontend) | — |
 
 ## Upload and background processing (weight 25%)
@@ -61,8 +56,8 @@ Last updated: Phase 4 (structured document / invoice extraction and reconciliati
 | Demonstrated recovery after simulated transient error | DONE | `test_transient_indexing_failure_recovers_automatically`, manual retry test |
 | Bounded retries; persistence; restart behaviour | DONE (doc in LLD pending) | lease / crash / restart tests |
 | Fairness: one busy firm cannot starve others | DONE (soft per-firm cap) | `test_busy_firm_does_not_starve_another_firm` |
-| Previously indexed docs stay searchable while new ones process | TODO (search) | — |
-| New document searchable when ready; never serve incomplete index | PARTIAL — READY only after all stages (enforced); search not built | READY-semantics tests |
+| Previously indexed docs stay searchable while new ones process | DONE | `test_only_ready_documents_are_searchable`, `test_failed_indexing_keeps_older_documents_searchable` |
+| New document searchable when ready; never serve incomplete index | DONE | `test_only_ready_documents_are_searchable` (B QUEUED → not returned; B READY → returned; B back to PROCESSING → hidden though chunks exist), `test_reindexing_replaces_chunks_and_a_failed_partial_write_leaves_no_trace` |
 
 ## Extraction and evidence (weight 20%)
 
@@ -138,18 +133,59 @@ Known structuring limitations (Phase 4):
 - Review flags on handwritten rows vary slightly between Tesseract versions (local 5.5.4 vs
   Docker 5.5.0); the reconciliation outcomes (75.00, 10.00, NULL totals) are identical.
 
-## Retrieval, citations, no-answer (weight 15%) — all TODO (Phases 5–6)
+## Retrieval, citations, no-answer (weight 15%) — Phase 5
 
-Chat over READY documents in the selected client · one document or all · party separation ·
-buried clause in the 24-page agreement · "Not found in the indexed documents" · conflicts shown ·
-repeat-query reuse with HIT/MISS and invalidation · open original evidence.
+| Requirement | Status | Evidence |
+|---|---|---|
+| Index stage: evidence-oriented chunks (clauses with section path, table rows with headers, fact cards from validated structured data) | DONE | `test_ready_documents_have_chunks_of_each_kind`, `test_fact_cards_keep_parties_separate_and_carry_evidence` |
+| Local embeddings in pgvector (model and chunker version stored) | DONE — FastEmbed `BAAI/bge-small-en-v1.5`, 384 dims | same |
+| Keyword search (PostgreSQL full-text) + vector search + exact identifier match, fused with RRF | DONE | `test_search_sql_is_scoped_to_firm_and_client`, fixture exact-GSTIN query |
+| Reranker | NOT ADDED — hybrid RRF already ranks the buried clause first on the fixture and the synthetic agreement; no measured benefit to justify it | `test_cedar_buried_clause_outranks_decoys`, `test_buried_clause_outranks_general_and_nearby_decoys` |
+| Retrieval scoped to firm + client + READY (+ authorized document) inside SQL | DONE | scope tests; mutation M1/M2 below |
+| Ask across the workspace or one READY document | DONE | `test_document_filter_must_belong_to_the_authorized_client`, `test_document_filter_on_a_document_that_is_not_ready` |
+| Buried clause in the 24-page agreement outranks decoys | DONE (fixture) | `tests/test_fixture_retrieval.py::test_cedar_buried_clause_outranks_decoys` |
+| Party separation (seller / manufacturer / registrant); no borrowed GSTIN | DONE | Juniper + Meridian fixture tests, `test_party_question_names_the_manufacturer_without_borrowing_the_sellers_gstin`, `test_manufacturer_gstin_comes_only_from_a_registration_with_the_same_name` |
+| "Not found in the indexed documents." when evidence is insufficient | DONE | `test_absent_information_is_not_found`, `test_manufacturer_gstin_alone_is_not_found`, `test_unrelated_workspace_has_nothing_to_say`, fixture `test_unanswerable_questions` |
+| Conflicts / overrides explained, not silently resolved | DONE (extractive answerer) | `test_different_values_without_precedence_are_a_conflict`, `test_specific_clause_with_precedence_answers_and_explains_the_general_rule`, `test_cedar_notice_does_not_state_the_deadline` |
+| Server-side grounding: claims citing unretrieved ids, or values absent from the cited text, are rejected | DONE (applies to every provider) | `test_claims_citing_unretrieved_evidence_are_rejected`, `test_values_absent_from_the_cited_evidence_are_rejected`, `test_invented_numbers_are_rejected` |
+| Citations: document, 1-based page, section, quote, line ids, bbox, authorized links | DONE (API); evidence viewer UI pending | `test_buried_clause_outranks_general_and_nearby_decoys`, `test_citation_links_open_only_for_authorized_users` |
+| Safe retrieval trace (no embeddings, in-scope only) | DONE | `test_trace_is_safe` |
+| Answer provider behind an interface; deterministic default; optional external model with fallback | DONE (external provider tested with a fake client only; no real call made) | `tests/test_answering.py` provider tests |
+| Index idempotency; partial-index retry | DONE | `test_reindexing_replaces_chunks_and_a_failed_partial_write_leaves_no_trace` |
+| `index_version` bumped only when a document is published | DONE | `test_index_version_moves_only_when_a_document_is_published` |
+| Repeat-query reuse with HIT/MISS and invalidation | TODO (Phase 6) | — |
+| Open original evidence in the UI | TODO (frontend) — the API links exist and are authorized | — |
+| Document deletion | NOT IMPLEMENTED — no delete route in the prototype. Chunks reference documents with `ON DELETE CASCADE`, so a future delete removes them; re-indexing replaces a document's chunks in one transaction | — |
+
+Mutation checks (each change reverted after the run): removing the READY filter (M1), the
+client filter (M2), the unknown-citation check (M3), the `index_version` bump (M4) or the
+client binding of follow-ups (M5) each makes at least one Phase 5 test fail.
+
+### Retrieval limitations (honest)
+
+- The deterministic answerer is rule-based. It handles questions about parties (who supplied /
+  manufactured, GSTINs) and single-value passage questions (deadlines, dates, amounts,
+  identifiers), and quotes evidence verbatim; it does not write fluent prose or combine
+  facts across many passages. An external model (optional) would phrase answers better;
+  the same grounding validator applies to it.
+- Topic matching for party questions uses the goods names on structured invoices; goods
+  described with words the question does not use ("steel stock" vs "MS flats") are matched
+  only when they share a word.
+- "Which entries list X" returns the rows among the top retrieved evidence, not an
+  exhaustive listing of every matching register row.
+- A GST registrant is linked to a manufacturer only when the legal names match exactly
+  after normalisation; anything looser is reported as not found rather than guessed.
+- Passage answering embeds candidate sentences per query (~0.1–0.9 s on CPU); retrieval
+  itself is 10–25 ms. The query cache (Phase 6) will absorb repeats.
+- No ANN index (HNSW): each query scans one client's chunks exactly; fine at hundreds to
+  thousands of chunks per client, HNSW is the production option.
 
 ## Deployment, tests, HLD/LLD (weight 20%)
 
 | Requirement | Status |
 |---|---|
-| Repeatable automated tests | DONE so far (250 tests; 25 of them need the local fixture folder and skip without it) |
-| Extraction and structuring timings recorded for capacity planning | DONE — `evaluation/extraction_timings.py`; numbers below |
+| Repeatable automated tests | DONE so far (307 tests; 34 of them need the local fixture folder and skip without it) |
+| Extraction, structuring and retrieval timings recorded for capacity planning | DONE — `evaluation/extraction_timings.py`, `evaluation/retrieval_timings.py`; numbers below |
 | Live demo URL | TODO — host not chosen (Hugging Face Docker Spaces ruled out: paid plan + outbound DB port blocked) |
 | Public repo, README, API contract, `.env.example` | PARTIAL — `.env.example` done |
 | HLD/ and LLD/ folders | TODO |
@@ -192,3 +228,22 @@ no model calls), so it is additional to the extraction times above:
 | synthetic credit memo | credit_note | 4 | 89 ms (first call in process: import warm-up) |
 
 Capacity assumption: structuring is < 1 % of processing time; extraction dominates.
+
+## Retrieval timings (Phase 5, measured 2026-12-16)
+
+`evaluation/retrieval_timings.py` on the dev database with all fixtures loaded (Juniper 72
+chunks, Meridian 237, Cedar 261, OCR lab 28), local Mac, median of 5, deterministic answerer:
+
+| query | retrieval | answer | status |
+|---|---|---|---|
+| workspace: three suppliers (Juniper) | 12 ms | 0 ms | answered |
+| supplier + manufacturer + registration (Meridian) | 14 ms | 0 ms | answered |
+| long agreement buried clause (Cedar) | 19 ms | 934 ms | answered |
+| exact GSTIN in the 173-row register (Meridian) | 23 ms | 129 ms | answered |
+| exact company name (Juniper) | 13 ms | 838 ms | answered |
+| unanswerable (Cedar) | 22 ms | 865 ms | not_found |
+
+Embedding model load + first query: ~0.8 s once per process. Party answers use fact cards
+(no sentence embedding); passage answers embed the candidate sentences, which dominates.
+Indexing cost (chunking + embeddings) is part of the worker run: the 24-page agreement (216
+chunks) embeds in about a second locally.

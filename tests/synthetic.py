@@ -197,3 +197,61 @@ def party_block_invoice(manufacturer: str | None, seller="Harbour Tools Ltd", se
     return invoice_pdf(lines, ["Description", "Qty", "Rate", "Amount"],
                        [["Torque wrench", "2", "1,500.00", "3,000.00"]],
                        after=[(330, 25, "Total: INR 3,000.00")], table_y=200)
+
+
+def wrap_text(page, x: float, y: float, text: str, width_chars: int = 95, fontsize: float = 9.5) -> float:
+    """Insert `text` word-wrapped at `width_chars`; returns the next free y."""
+    import textwrap
+
+    for line in textwrap.wrap(text, width_chars):
+        page.insert_text((x, y), line, fontsize=fontsize)
+        y += fontsize + 4
+    return y
+
+
+def agreement_pdf(sections: list[tuple[str, str, list[tuple[str, str]]]], title="Master Logistics Agreement",
+                  footer="CONFIDENTIAL TEST AGREEMENT") -> bytes:
+    """One numbered section per page: (number, title, [(subtitle, paragraph)]), with a running
+    header and a 'Page n of N' footer on every page (page furniture)."""
+    doc = pymupdf.open()
+    n = len(sections)
+    for i, (num, sec_title, subs) in enumerate(sections, start=1):
+        page = doc.new_page(width=A4[0], height=A4[1])
+        page.insert_text((50, 40), title, fontsize=10)
+        y = 90
+        page.insert_text((50, y), f"{num}. {sec_title}", fontsize=12)
+        y += 28
+        for k, (sub_title, para) in enumerate(subs, start=1):
+            page.insert_text((50, y), f"{num}.{k} {sub_title}", fontsize=10.5)
+            y = wrap_text(page, 50, y + 18, para) + 14
+        page.insert_text((50, A4[1] - 30), f"{footer}   Page {i} of {n}", fontsize=8)
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+BOILER = ("Each party keeps copies of the records it submits and the receiving desk acknowledges the packet. "
+          "A supervisor may reopen the record if a later document changes the classification.")
+
+
+def logistics_agreement() -> bytes:
+    """12 sections; a general 30-day claim rule in section 1 (decoy), a refrigerated-goods
+    discussion without a deadline in section 7 (decoy), and the operative 5-business-day rule
+    for refrigerated perishables buried in section 10."""
+    secs = []
+    for i in range(1, 13):
+        subs = [("Scope", f"This section covers topic {i} of the arrangement between the carrier and the shipper. {BOILER}")]
+        if i == 1:
+            subs.append(("Claims", "Claims for ordinary late delivery must be lodged within 30 days of the planned delivery date."))
+        elif i == 7:
+            subs.append(("Refrigerated cargo handling", "Refrigerated perishable cargo must be logged with probe readings at "
+                         "every handover. Readings are evidence only and do not set any claim period."))
+        elif i == 10:
+            subs.append(("Perishable claims", "For refrigerated perishable shipments that arrive late, a claim must be lodged "
+                         "within 5 business days of the planned delivery date. This rule replaces the general claims period "
+                         "in section 1 for that cargo."))
+        else:
+            subs.append(("Procedure", f"Operational procedure {i} applies. {BOILER}"))
+        secs.append((str(i), ["Definitions", "Dispatch", "Capacity", "Packaging", "Pickup", "Transfers", "Cold storage",
+                              "Freight", "Disputes", "Special cargo", "Retention", "Closeout"][i - 1], subs))
+    return agreement_pdf(secs)

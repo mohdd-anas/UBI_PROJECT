@@ -94,7 +94,7 @@ def test_structured_rows_carry_the_documents_tenant(doc, demo_world):
 def test_export_includes_structured(doc, login_as):
     body = login_as("asha@ledgerline.demo").get(f"{doc['url']}/extraction").json()
     assert body["structured"]["fields"]["invoice_number"]["value"] == "API-77"
-    assert body["document"]["searchable"] is False  # indexing is still a placeholder (Phase 5)
+    assert body["document"]["searchable"] is True  # READY = indexed (Phase 5)
 
 
 @pytest.mark.parametrize("email, expected", [
@@ -136,8 +136,8 @@ def test_structured_before_structuring_is_409(demo_world, login_as):
 def test_structure_stage_is_real_and_document_completes(doc, login_as):
     status = login_as("asha@ledgerline.demo").get(f"{doc['url']}/status").json()
     assert status["status"] == "READY"
-    assert status["pipeline_placeholders"] == ["index"]  # only indexing is still a placeholder
-    assert status["searchable"] is False
+    assert status["pipeline_placeholders"] == []  # every stage is real since Phase 5
+    assert status["searchable"] is True
     stages = db_scalar("SELECT completed_stages FROM documents WHERE id = :d", d=doc["id"])
     assert stages == ["inspect", "extract", "structure", "index"]
 
