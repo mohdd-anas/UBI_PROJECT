@@ -32,7 +32,24 @@ class Settings(BaseSettings):
     cookie_secure: bool = False  # set true when served over HTTPS
     invite_ttl_days: int = 7
 
+    # Upload limits (documented in README; all overridable by env)
+    max_upload_bytes: int = 20 * 1024 * 1024  # per file
+    max_files_per_upload: int = 20  # per request (batch)
+    max_pdfs_per_client: int = 50  # assignment: "up to 50 PDFs per client workspace"
+    max_documents_per_client: int = 200  # PDFs + images
+    max_pdf_pages: int = 100
+    max_image_pixels: int = 40_000_000
+
+    # Job queue
+    job_max_attempts: int = 3  # total attempts per job, then FAILED (no infinite retry)
+    job_lease_seconds: int = 300  # a crashed worker's job is reclaimable after this
+    job_retry_base_seconds: float = 15.0  # backoff = base * 2^(attempt-1)
+    per_firm_max_running: int = 1  # fairness: one busy firm cannot take every worker slot
+    enable_fault_injection: bool = False  # demo/test only: simulated stage failures
+
     # Worker
+    worker_concurrency: int = 2
+    worker_poll_seconds: float = 1.0
     worker_heartbeat_seconds: float = 5.0
     worker_stale_after_seconds: float = 30.0
 

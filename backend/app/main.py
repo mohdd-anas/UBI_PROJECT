@@ -5,7 +5,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app import diagnostics
-from app.routes import auth, clients, firms, invites
+from app.routes import auth, clients, documents, firms, invites
 
 CSRF_HEADER = "x-practicedesk-csrf"
 UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
@@ -41,6 +41,7 @@ app.include_router(auth.router)
 app.include_router(firms.router)
 app.include_router(clients.router)
 app.include_router(invites.router)
+app.include_router(documents.router)
 
 
 # Built SPA (copied in by the Docker build). Absent in backend-only dev/tests.

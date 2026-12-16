@@ -97,3 +97,100 @@ def demo_world(clean_db):
         firms = {r.name: str(r.id) for r in conn.execute(text("SELECT id, name FROM firms"))}
         users = {r.email: str(r.id) for r in conn.execute(text("SELECT id, email FROM users"))}
     return {"clients": clients, "firms": firms, "users": users}
+
+
+# ---------------------------------------------------------------- documents / jobs helpers
+
+
+@pytest.fixture
+def settings_override():
+    """Temporarily change settings (the Settings object is cached process-wide)."""
+    from app.config import get_settings
+
+    s = get_settings()
+    saved = {}
+
+    def apply(**kw):
+        for k, v in kw.items():
+            saved.setdefault(k, getattr(s, k))
+            setattr(s, k, v)
+
+    yield apply
+    for k, v in saved.items():
+        setattr(s, k, v)
+
+
+@pytest.fixture(autouse=True)
+def _fast_retries():
+    """Retries run immediately in tests unless a test overrides the backoff."""
+    from app.config import get_settings
+
+    s = get_settings()
+    old = s.job_retry_base_seconds
+    s.job_retry_base_seconds = 0
+    yield
+    s.job_retry_base_seconds = old
+
+
+def make_pdf(text_lines=("Synthetic invoice",), pages=1) -> bytes:
+    import pymupdf
+
+    doc = pymupdf.open()
+    for p in range(pages):
+        page = doc.new_page()
+        for i, line in enumerate(text_lines):
+            page.insert_text((72, 72 + 18 * i), f"{line} (page {p + 1})")
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+def make_image(fmt="PNG", size=(120, 80), color=(200, 30, 30)) -> bytes:
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", size, color).save(buf, format=fmt)
+    return buf.getvalue()
+
+
+# Same shape as the supplied damaged fixture: a valid PDF header followed by nothing usable.
+CORRUPT_PDF = b"%PDF-1.4\nSynthetic truncated invoice for recovery testing.\n"
+
+
+def upload(client, client_id, *files, simulate_failure=None):
+    """files: (filename, bytes) tuples."""
+    data = {"simulate_failure": simulate_failure} if simulate_failure else None
+    return client.post(
+        f"/api/clients/{client_id}/documents",
+        files=[("files", (name, content, "application/octet-stream")) for name, content in files],
+        data=data,
+    )
+
+
+def run_worker_until_idle(worker_id="test-worker", max_jobs=100) -> int:
+    from app.jobs.runner import process_one
+
+    n = 0
+    while n < max_jobs and process_one(worker_id):
+        n += 1
+    return n
+
+
+def db_scalar(sql, **params):
+    from sqlalchemy import text
+
+    from app.db import get_engine
+
+    with get_engine().connect() as conn:
+        return conn.execute(text(sql), params).scalar()
+
+
+def db_all(sql, **params):
+    from sqlalchemy import text
+
+    from app.db import get_engine
+
+    with get_engine().connect() as conn:
+        return conn.execute(text(sql), params).all()
