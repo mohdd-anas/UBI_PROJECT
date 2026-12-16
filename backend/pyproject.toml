@@ -1,0 +1,31 @@
+[project]
+name = "practice-desk"
+version = "0.1.0"
+description = "Practice Desk: multi-tenant document intelligence for accounting practices"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "sqlalchemy>=2.0.36",
+    "psycopg[binary]>=3.2",
+    "alembic>=1.14",
+    "pydantic-settings>=2.6",
+    "pymupdf>=1.25",
+    "pytesseract>=0.3.13",
+    "pillow>=11.0",
+    "fastembed>=0.4",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "httpx>=0.28",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["../tests"]
+pythonpath = ["."]
+addopts = "-ra"

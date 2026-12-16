@@ -1,0 +1,42 @@
+# --- Secrets / local config ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# --- OS / editor ---
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.egg-info/
+
+# --- Node / frontend ---
+node_modules/
+frontend/dist/
+*.tsbuildinfo
+backend/app/static/
+
+# --- Generated / temporary processing output ---
+tmp/
+.cache/
+models_cache/
+evaluation/output/
+*.log
+
+# --- Supplied assignment fixtures (redistribution not yet confirmed; see README) ---
+UBI_SDE_Dense_Demo_Fixtures/
+UBI_SDE_Dense_Demo_Fixtures_Candidate.zip
+fixtures/local/

@@ -1,0 +1,14 @@
+**/.venv
+**/node_modules
+**/__pycache__
+**/.pytest_cache
+frontend/dist
+backend/app/static
+.git
+.env
+.env.*
+*.zip
+UBI_SDE_Dense_Demo_Fixtures
+fixtures/local
+tmp
+.DS_Store

@@ -1,0 +1,28 @@
+# Local development stack: Postgres + pgvector, and the app image.
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: practicedesk
+      POSTGRES_PASSWORD: practicedesk
+      POSTGRES_DB: practicedesk
+    ports: ["5433:5432"]  # 5433 avoids clashing with a locally installed Postgres
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U practicedesk"]
+      interval: 2s
+      retries: 30
+
+  app:
+    build: .
+    depends_on:
+      db: { condition: service_healthy }
+    environment:
+      DATABASE_URL: postgresql+psycopg://practicedesk:practicedesk@db:5432/practicedesk
+      PORT: "8000"
+      LLM_PROVIDER: fake
+    ports: ["8000:8000"]
+    profiles: ["app"]
+
+volumes:
+  pgdata:
