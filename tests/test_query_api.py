@@ -18,21 +18,6 @@ def _doc_id(r):
     return r.json()["results"][0]["document_id"]
 
 
-@pytest.fixture
-def world(demo_world, login_as):
-    asha, ravi = login_as("asha@ledgerline.demo"), login_as("ravi@ledgerline.demo")
-    c = demo_world["clients"]
-    ids = {
-        "harbour": _doc_id(upload(asha, c[JUNIPER], ("harbour.pdf", S.party_block_invoice("Forge Makers Ltd")))),
-        "agreement": _doc_id(upload(asha, c[CEDAR], ("agreement.pdf", S.logistics_agreement()))),
-        # Meridian holds a similar invoice with a different seller and GSTIN
-        "meridian": _doc_id(upload(ravi, c[MERIDIAN], ("other.pdf", S.party_block_invoice(
-            "Forge Makers Ltd", seller="Quayside Fasteners", seller_gstin="27AAAAA0000A1Z5")))),
-    }
-    run_worker_until_idle()
-    return {"c": c, "ids": ids, "asha": asha, "ravi": ravi}
-
-
 def ask(client, client_id, question, **kw):
     return client.post(f"/api/clients/{client_id}/query", json={"question": question, **kw})
 

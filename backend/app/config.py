@@ -26,6 +26,14 @@ class Settings(BaseSettings):
     llm_model_extraction: str = ""
     llm_model_answer: str = ""
 
+    # Query cache (Phase 6). The version strings are part of every cache key: bump one when
+    # the corresponding logic changes and earlier cached answers are no longer reused.
+    query_cache_enabled: bool = True
+    query_cache_ttl_seconds: int = 24 * 3600
+    query_cache_max_per_client: int = 500
+    retrieval_version: str = "hybrid-rrf/1"
+    answer_version: str = "extractive/1+grounding/1"
+
     # Sessions / auth
     session_cookie_name: str = "pd_session"
     session_ttl_hours: int = 12

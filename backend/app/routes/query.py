@@ -1,7 +1,9 @@
 """Question answering in one client workspace. Every route depends on get_client_context, so
 the firm and client come from the server-side authorization, never from the request body.
 
-POST /api/clients/{client_id}/query     {question, document_id?, follow_up_to?}
+POST /api/clients/{client_id}/query     {question, document_id?, follow_up_to?, no_cache?}
+     response.cache = {status: HIT|MISS|BYPASS, index_version, cached_at, expires_at, key_prefix}
+     The cache is consulted only after the client context and document filter are authorized.
 GET  /api/clients/{client_id}/queries   the caller's own history in this client
 GET  /api/clients/{client_id}/answer-provider   which answer provider is active
 """
@@ -25,11 +27,12 @@ class QueryIn(BaseModel):
     question: str = Field(min_length=3, max_length=1000)
     document_id: UUID | None = None
     follow_up_to: UUID | None = None
+    no_cache: bool = False  # recompute (BYPASS) and refresh the cached entry
 
 
 @router.post("/query")
 def query(body: QueryIn, ctx: ClientContext = Depends(get_client_context), db: Connection = Depends(get_db)) -> dict:
-    from app.retrieval.service import ask
+    from app.retrieval.cache import answer_with_cache
 
     question = " ".join(body.question.split())
     document_id = None
@@ -48,7 +51,7 @@ def query(body: QueryIn, ctx: ClientContext = Depends(get_client_context), db: C
             raise forbidden()  # another client's / user's query id looks exactly like a missing one
     db.rollback()
 
-    result = ask(db, ctx, question, document_id, previous_question=previous)
+    result = answer_with_cache(db, ctx, question, document_id, previous_question=previous, no_cache=body.no_cache)
     stored = db.execute(
         text(
             "INSERT INTO queries (firm_id, client_id, user_id, document_id, question, status, result, index_version) "

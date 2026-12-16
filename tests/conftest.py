@@ -194,3 +194,31 @@ def db_all(sql, **params):
 
     with get_engine().connect() as conn:
         return conn.execute(text(sql), params).all()
+
+
+# ---------------------------------------------------------------- retrieval / cache world
+
+
+def _first_id(r):
+    assert r.status_code in (200, 201, 202), r.text
+    return r.json()["results"][0]["document_id"]
+
+
+@pytest.fixture
+def world(demo_world, login_as):
+    """Juniper: an invoice whose manufacturer has no GSTIN; Cedar: a 12-page agreement with a
+    buried clause; Meridian: a similar invoice from another seller. Used by Phase 5/6 tests."""
+    from tests import synthetic
+
+    JUNIPER, MERIDIAN, CEDAR = "Juniper Transit", "Meridian Venue Works", "Cedar Fulfilment"
+    asha, ravi = login_as("asha@ledgerline.demo"), login_as("ravi@ledgerline.demo")
+    c = demo_world["clients"]
+    ids = {
+        "harbour": _first_id(upload(asha, c[JUNIPER], ("harbour.pdf", synthetic.party_block_invoice("Forge Makers Ltd")))),
+        "agreement": _first_id(upload(asha, c[CEDAR], ("agreement.pdf", synthetic.logistics_agreement()))),
+        # Meridian holds a similar invoice with a different seller and GSTIN
+        "meridian": _first_id(upload(ravi, c[MERIDIAN], ("other.pdf", synthetic.party_block_invoice(
+            "Forge Makers Ltd", seller="Quayside Fasteners", seller_gstin="27AAAAA0000A1Z5")))),
+    }
+    run_worker_until_idle()
+    return {"c": c, "ids": ids, "asha": asha, "ravi": ravi}

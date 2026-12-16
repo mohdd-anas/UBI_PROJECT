@@ -5,7 +5,7 @@ what automated tests or a recorded manual run demonstrate.
 
 Legend: **DONE** (implemented + tested) · **PARTIAL** (some of it works; gap stated) · **TODO**
 
-Last updated: Phase 5 (indexing, retrieval, grounded answers, citations).
+Last updated: Phase 6 (repeat-query reuse / cache and invalidation).
 
 ## READY semantics (final since Phase 5)
 
@@ -153,7 +153,7 @@ Known structuring limitations (Phase 4):
 | Answer provider behind an interface; deterministic default; optional external model with fallback | DONE (external provider tested with a fake client only; no real call made) | `tests/test_answering.py` provider tests |
 | Index idempotency; partial-index retry | DONE | `test_reindexing_replaces_chunks_and_a_failed_partial_write_leaves_no_trace` |
 | `index_version` bumped only when a document is published | DONE | `test_index_version_moves_only_when_a_document_is_published` |
-| Repeat-query reuse with HIT/MISS and invalidation | TODO (Phase 6) | — |
+| Repeat-query reuse with HIT/MISS and invalidation | DONE — see the Phase 6 section | `tests/test_query_cache.py` |
 | Open original evidence in the UI | TODO (frontend) — the API links exist and are authorized | — |
 | Document deletion | NOT IMPLEMENTED — no delete route in the prototype. Chunks reference documents with `ON DELETE CASCADE`, so a future delete removes them; re-indexing replaces a document's chunks in one transaction | — |
 
@@ -176,15 +176,53 @@ client binding of follow-ups (M5) each makes at least one Phase 5 test fail.
 - A GST registrant is linked to a manufacturer only when the legal names match exactly
   after normalisation; anything looser is reported as not found rather than guessed.
 - Passage answering embeds candidate sentences per query (~0.1–0.9 s on CPU); retrieval
-  itself is 10–25 ms. The query cache (Phase 6) will absorb repeats.
+  itself is 10–25 ms. Repeats are served from the query cache (Phase 6).
 - No ANN index (HNSW): each query scans one client's chunks exactly; fine at hundreds to
   thousands of chunks per client, HNSW is the production option.
+
+## Repeat-query reuse (Phase 6; part of retrieval 15%)
+
+What is reused: the final grounded result of `POST /query` (status, answer, claims,
+citations, retrieval trace). A HIT skips retrieval, ranking and answer generation.
+Storage: PostgreSQL table `query_cache` (migration 0007); code `backend/app/retrieval/cache.py`.
+
+| Requirement | Status | Evidence |
+|---|---|---|
+| Reuse of repeated work (MISS → HIT, same answer and citations) | DONE | `test_repeat_question_is_a_hit_with_the_same_answer_and_citations` |
+| Question normalisation (case, whitespace, trailing punctuation); different question → MISS | DONE | `test_case_whitespace_and_trailing_punctuation_are_normalised` |
+| Cache key: SHA-256 over firm, client, index_version, normalised question (+ follow-up text), document filter, retrieval / chunker / embedding / answer-provider:model / answer versions | DONE | `test_cache_key_covers_every_identity_field` |
+| Firm/client scope: rows keep firm_id + client_id; lookup checks those columns, not only the hash | DONE | `test_same_question_in_another_client_does_not_hit`, `test_lookup_checks_firm_and_client_columns_not_only_the_hash` |
+| Document filter changes identity | DONE | `test_document_filter_is_part_of_the_identity` |
+| Retrieval / embedding / chunker / answer-provider / answer version change → MISS | DONE (versions are configuration: `RETRIEVAL_VERSION`, `ANSWER_VERSION`, `EMBED_MODEL`, chunker constant, provider name:model) | `test_version_changes_bypass_earlier_entries`, `test_chunker_and_answer_provider_versions_change_the_key` |
+| Index invalidation: a newly READY document bumps index_version → MISS; no stale evidence | DONE | `test_new_ready_document_invalidates_and_no_stale_evidence_is_served`, `test_not_found_is_cached_until_a_relevant_document_is_published`, `test_failed_document_does_not_invalidate` |
+| An answer computed while the index changed is not stored | DONE | `test_answer_computed_while_the_index_changed_is_not_stored` |
+| Safety net: a HIT is served only if every cited document is still READY in the client (rule: anything that takes a document out of READY must also bump index_version) | DONE | `test_hit_citing_a_document_that_left_ready_is_recomputed`, `test_only_ready_documents_are_searchable` |
+| Lifetime: TTL 24 h (`QUERY_CACHE_TTL_SECONDS`); expired rows never HIT | DONE | `test_expired_entries_do_not_hit` |
+| Size: at most 500 rows per client (`QUERY_CACHE_MAX_PER_CLIENT`), least recently used removed on write | DONE | `test_size_bound_keeps_the_most_recently_used_entries`, `test_cleanup_is_per_client` |
+| HIT / MISS / BYPASS visible in the response (`cache.status`, `index_version`, `cached_at`, `expires_at`, 12-char key prefix) | DONE | contract asserted in `test_repeat_question_is_a_hit_with_the_same_answer_and_citations` |
+| Manual bypass `no_cache: true`: recomputes, reports BYPASS, **refreshes** the stored entry | DONE | `test_no_cache_recomputes_and_refreshes_the_entry`; `QUERY_CACHE_ENABLED=false` → always BYPASS, nothing stored (`test_disabled_cache_reports_bypass_and_stores_nothing`) |
+| Authorization before lookup (session, client access, document filter) | DONE | `test_a_cached_answer_is_not_served_without_access`, `test_cached_answer_requires_a_session_and_an_authorized_document_filter` |
+| Cached citations stay authorized per request | DONE | `test_a_hit_for_one_user_is_served_to_another_authorized_user_of_the_client` |
+
+Mutation checks (each reverted after its run): index_version removed from key and lookup (3 tests fail), lookup by hash only without firm/client columns (1), document filter removed from key (2), expiry ignored (1), no size bound (2), versions removed from key (5).
+
+Cache limitations (honest):
+- The cache is per client, not per user: any user authorized for the client gets the same
+  answer for the same question (answers contain only that client's evidence). Each user's
+  question history is still separate.
+- Cleanup runs only when an entry is written for that client; a client that stops asking keeps
+  its (unreachable or expired) rows until its next write. A periodic sweep would be the
+  production addition.
+- A result produced by the external-model fallback path is not cached, so a later request
+  can still get the model's answer.
+- The embedding version in the key is the configured model name; changing it in a running
+  process without a restart and re-index is not a supported operation.
 
 ## Deployment, tests, HLD/LLD (weight 20%)
 
 | Requirement | Status |
 |---|---|
-| Repeatable automated tests | DONE so far (307 tests; 34 of them need the local fixture folder and skip without it) |
+| Repeatable automated tests | DONE so far (332 tests; 34 of them need the local fixture folder and skip without it) |
 | Extraction, structuring and retrieval timings recorded for capacity planning | DONE — `evaluation/extraction_timings.py`, `evaluation/retrieval_timings.py`; numbers below |
 | Live demo URL | TODO — host not chosen (Hugging Face Docker Spaces ruled out: paid plan + outbound DB port blocked) |
 | Public repo, README, API contract, `.env.example` | PARTIAL — `.env.example` done |
@@ -247,3 +285,18 @@ Embedding model load + first query: ~0.8 s once per process. Party answers use f
 (no sentence embedding); passage answers embed the candidate sentences, which dominates.
 Indexing cost (chunking + embeddings) is part of the worker run: the 24-page agreement (216
 chunks) embeds in about a second locally.
+
+## Query cache timings (Phase 6, measured 2026-12-17)
+
+`evaluation/cache_timings.py` on the dev database (fixtures loaded), local Mac, embedding
+model already loaded. "Fresh" is a `no_cache` computation; HIT is the next identical ask.
+
+| question | fresh retrieval | fresh answer | fresh total | HIT total |
+|---|---|---|---|---|
+| Cedar deadline (passage answer) | 30 ms | 917 ms | 948 ms | 3.0 ms |
+| Meridian supplier / manufacturer / GSTIN (party answer) | 34 ms | 0 ms | 34 ms | 1.9 ms |
+| Cedar insurance policy number (not found) | 15 ms | 797 ms | 812 ms | 2.4 ms |
+
+A HIT is one indexed UPDATE … RETURNING on `query_cache` plus reading the client's
+index_version.
+
