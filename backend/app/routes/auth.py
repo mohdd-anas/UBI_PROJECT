@@ -57,7 +57,7 @@ def start_session(db: Connection, response: Response, user_id) -> None:
         token,
         max_age=settings.session_ttl_hours * 3600,
         httponly=True,
-        secure=settings.cookie_secure,
+        secure=settings.session_cookie_secure,
         samesite="lax",
         path="/",
     )
@@ -137,7 +137,7 @@ def logout(
         {"h": token_hash(request.cookies[name]), "u": user.id},
     )
     db.commit()
-    response.delete_cookie(name, path="/")
+    response.delete_cookie(name, path="/", secure=get_settings().session_cookie_secure, httponly=True, samesite="lax")
 
 
 @router.get("/me")

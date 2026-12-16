@@ -105,8 +105,7 @@ def _status_payload(r: Row) -> dict:
         "status": r.status,
         "stage": r.current_stage,
         "phase": STAGE_PHASE.get(r.current_stage) if r.status == "PROCESSING" else None,
-        # READY is set only after every stage succeeded. searchable additionally requires that
-        # the pipeline has no placeholder stages left (see app.jobs.stages, temporary).
+        # READY is set only by the publish step after indexing succeeded, so READY = searchable.
         "searchable": r.status == "READY" and PIPELINE_SEARCHABLE,
         "pipeline_placeholders": PLACEHOLDER_STAGES,
         "completed_stages": list(r.completed_stages),

@@ -34,10 +34,13 @@ class Settings(BaseSettings):
     retrieval_version: str = "hybrid-rrf/1"
     answer_version: str = "extractive/1+grounding/1"
 
+    # Where the built single-page app is served from (the Docker image copies it to app/static).
+    static_dir: str | None = None
+
     # Sessions / auth
     session_cookie_name: str = "pd_session"
     session_ttl_hours: int = 12
-    cookie_secure: bool = False  # set true when served over HTTPS
+    cookie_secure: bool = False  # set true when served over HTTPS; forced on when APP_ENV=production
     invite_ttl_days: int = 7
 
     # Upload limits (documented in README; all overridable by env)
@@ -73,6 +76,12 @@ class Settings(BaseSettings):
     worker_poll_seconds: float = 1.0
     worker_heartbeat_seconds: float = 5.0
     worker_stale_after_seconds: float = 30.0
+
+
+    @property
+    def session_cookie_secure(self) -> bool:
+        """Production always uses Secure cookies (HTTPS); development may opt in."""
+        return self.cookie_secure or self.app_env == "production"
 
 
 @lru_cache

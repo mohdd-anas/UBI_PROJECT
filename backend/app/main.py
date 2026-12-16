@@ -5,6 +5,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app import diagnostics
+from app.config import get_settings
 from app.routes import auth, clients, documents, firms, invites, query
 
 CSRF_HEADER = "x-practicedesk-csrf"
@@ -45,8 +46,9 @@ app.include_router(documents.router)
 app.include_router(query.router)
 
 
-# Built SPA (copied in by the Docker build). Absent in backend-only dev/tests.
-STATIC_DIR = Path(__file__).parent / "static"
+# Built SPA: copied into app/static by the Docker build; STATIC_DIR can point elsewhere (e.g.
+# frontend/dist for a local walkthrough). Absent in backend-only dev/tests.
+STATIC_DIR = Path(get_settings().static_dir or Path(__file__).parent / "static")
 if STATIC_DIR.is_dir():
     app.mount("/assets", StaticFiles(directory=STATIC_DIR / "assets"), name="assets")
 

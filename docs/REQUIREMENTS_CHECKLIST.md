@@ -5,7 +5,7 @@ what automated tests or a recorded manual run demonstrate.
 
 Legend: **DONE** (implemented + tested) · **PARTIAL** (some of it works; gap stated) · **TODO**
 
-Last updated: Phase 6 (repeat-query reuse / cache and invalidation).
+Last updated: Phase 7 (reviewer UI, local scripted walkthrough, deployment readiness).
 
 ## READY semantics (final since Phase 5)
 
@@ -29,7 +29,7 @@ Last updated: Phase 6 (repeat-query reuse / cache and invalidation).
 | Owner/admin create client workspaces and assign accountants | DONE | `test_only_owner_or_admin_manages_clients_and_members`, assignment tests |
 | Invite people | DONE (API; link shown to admin, no email sending) | `test_auth_and_invites.py` |
 | Accountants switch among assigned clients only | DONE (API) | `test_client_list_shows_only_accessible_clients` |
-| Client users upload/chat only in their own workspace | DONE (API; UI pending) | `test_client_user_belongs_to_one_workspace`, document access tests, query route uses the same client dependency |
+| Client users upload/chat only in their own workspace | DONE (API and UI) | `test_client_user_belongs_to_one_workspace`, document access tests, query route uses the same client dependency |
 | Server-side boundaries for files and status | DONE | `tests/test_documents_access.py` |
 | Server-side boundaries for extracted pages, layout, page images, extraction export | DONE | `tests/test_extraction_api.py` (other firm, unassigned, assigned, client user, swapped client ID, unauthenticated) |
 | Server-side boundaries for structured extraction (`/structured`, export) | DONE | `tests/test_structured_api.py` (assigned, owner, client user → 200; unassigned, other firm → 403; swapped client ID → same 403 as a missing ID; no session → 401) |
@@ -37,7 +37,7 @@ Last updated: Phase 6 (repeat-query reuse / cache and invalidation).
 | Unassigned same-firm member denied a client link | DONE | access matrix |
 | Other-firm member denied a client link | DONE | access matrix |
 | Switching clients does not reuse chat context | DONE — no conversation memory is fed to the answerer; an optional `follow_up_to` must be the caller's own query in the same client | `test_follow_up_is_bound_to_user_and_client`, `test_switching_clients_does_not_carry_evidence` |
-| Active firm and client clear in the UI | TODO (frontend) | — |
+| Active firm and client clear in the UI | DONE — top bar always shows firm, role and client; the client switcher lists only authorized clients; switching remounts the workspace (no state carried over); a client id in the URL that the user cannot access is ignored | walkthrough steps 1, 2, 15, 18 — `scripts/demo_walkthrough.sh` (report: `evaluation/output/walkthrough/walkthrough-report.md`) |
 
 ## Upload and background processing (weight 25%)
 
@@ -148,13 +148,13 @@ Known structuring limitations (Phase 4):
 | "Not found in the indexed documents." when evidence is insufficient | DONE | `test_absent_information_is_not_found`, `test_manufacturer_gstin_alone_is_not_found`, `test_unrelated_workspace_has_nothing_to_say`, fixture `test_unanswerable_questions` |
 | Conflicts / overrides explained, not silently resolved | DONE (extractive answerer) | `test_different_values_without_precedence_are_a_conflict`, `test_specific_clause_with_precedence_answers_and_explains_the_general_rule`, `test_cedar_notice_does_not_state_the_deadline` |
 | Server-side grounding: claims citing unretrieved ids, or values absent from the cited text, are rejected | DONE (applies to every provider) | `test_claims_citing_unretrieved_evidence_are_rejected`, `test_values_absent_from_the_cited_evidence_are_rejected`, `test_invented_numbers_are_rejected` |
-| Citations: document, 1-based page, section, quote, line ids, bbox, authorized links | DONE (API); evidence viewer UI pending | `test_buried_clause_outranks_general_and_nearby_decoys`, `test_citation_links_open_only_for_authorized_users` |
+| Citations: document, 1-based page, section, quote, line ids, bbox, authorized links | DONE (API and evidence viewer UI) | `test_buried_clause_outranks_general_and_nearby_decoys`, `test_citation_links_open_only_for_authorized_users` |
 | Safe retrieval trace (no embeddings, in-scope only) | DONE | `test_trace_is_safe` |
 | Answer provider behind an interface; deterministic default; optional external model with fallback | DONE (external provider tested with a fake client only; no real call made) | `tests/test_answering.py` provider tests |
 | Index idempotency; partial-index retry | DONE | `test_reindexing_replaces_chunks_and_a_failed_partial_write_leaves_no_trace` |
 | `index_version` bumped only when a document is published | DONE | `test_index_version_moves_only_when_a_document_is_published` |
 | Repeat-query reuse with HIT/MISS and invalidation | DONE — see the Phase 6 section | `tests/test_query_cache.py` |
-| Open original evidence in the UI | TODO (frontend) — the API links exist and are authorized | — |
+| Open original evidence in the UI | DONE — evidence viewer loads the page image through the authorized endpoint and highlights the cited region and source lines; field values, warnings, line items and flagged regions open it too | walkthrough steps 7, 10, 16, 18 |
 | Document deletion | NOT IMPLEMENTED — no delete route in the prototype. Chunks reference documents with `ON DELETE CASCADE`, so a future delete removes them; re-indexing replaces a document's chunks in one transaction | — |
 
 Mutation checks (each change reverted after the run): removing the READY filter (M1), the
@@ -218,13 +218,36 @@ Cache limitations (honest):
 - The embedding version in the key is the configured model name; changing it in a running
   process without a restart and re-index is not a supported operation.
 
+## Reviewer UI (Phase 7)
+
+React + TypeScript single-page app served by the API (`frontend/src`). No UI framework or router
+dependency; every call goes to the same-origin API with the session cookie and CSRF header.
+
+| Requirement | Status | Evidence |
+|---|---|---|
+| Login; firm/client switcher with only authorized clients; active context always visible | DONE | walkthrough 1, 2, 18 |
+| Multi-file upload (picker or drag and drop); duplicate / rejected results shown per file | DONE | walkthrough 3, 4 |
+| Live statuses QUEUED → EXTRACTING → STRUCTURING → INDEXING → READY / FAILED (polls every 1 s only while work is active) | DONE | walkthrough 3 (sequence recorded per document) |
+| Failure stage, error, retry button only when retryable | DONE | walkthrough 17 (non-retryable corrupted PDF); retry path covered by API tests |
+| Document inspector: type, fields, separate parties, line items, totals, reconciliation, warnings, needs-review badges, NULL shown as "not found" (never 0) | DONE | walkthrough 5, 6 |
+| Page transcription and flagged regions on the page image | DONE | walkthrough 8 |
+| JSON export download | DONE (authorized `/extraction?download=true`) | inspector button |
+| Ask across all READY documents or one READY document; status, numbered citations, HIT/MISS/BYPASS, collapsible retrieval trace | DONE | walkthrough 9, 11–14, 16 |
+| Evidence viewer with bounding-box highlight via the authorized page-image endpoint | DONE | walkthrough 7, 10, 16 |
+| Access-denied / error states | DONE — API errors render as alerts; 403 reads "Not found or access denied"; session expiry returns to sign-in | walkthrough 18 |
+| Local scripted reviewer walkthrough | DONE — 18 steps, all PASS | `scripts/demo_walkthrough.sh` (report: `evaluation/output/walkthrough/walkthrough-report.md`); guide `scripts/demo_walkthrough.md` |
+
+UI limitations: no automated component tests (the walkthrough is the UI test); no firm-admin
+screens (invites, assignments) — those stay API-only; the access-denied demonstration for a
+copied link is the API's JSON 403 (the UI itself never offers another client's links).
+
 ## Deployment, tests, HLD/LLD (weight 20%)
 
 | Requirement | Status |
 |---|---|
-| Repeatable automated tests | DONE so far (332 tests; 34 of them need the local fixture folder and skip without it) |
+| Repeatable automated tests | DONE so far (333 tests; 34 of them need the local fixture folder and skip without it) |
 | Extraction, structuring and retrieval timings recorded for capacity planning | DONE — `evaluation/extraction_timings.py`, `evaluation/retrieval_timings.py`; numbers below |
-| Live demo URL | TODO — host not chosen (Hugging Face Docker Spaces ruled out: paid plan + outbound DB port blocked) |
+| Live demo URL | TODO — target chosen: Render paid web service + Neon Postgres/pgvector; readiness notes in `docs/DEPLOYMENT.md` (env-only config, Secure cookies forced when `APP_ENV=production`, migrations in `start.sh`, worker in the same container, no filesystem persistence); not deployed yet |
 | Public repo, README, API contract, `.env.example` | PARTIAL — `.env.example` done |
 | HLD/ and LLD/ folders | TODO |
 | Evaluation with ≥ 6 repeatable checks | TODO |

@@ -2,7 +2,7 @@
 
 Chunk kinds
   clause     text under a numbered heading ("13.2 Operative requirement"), with its section
-             path ("13. Schedule C: ..." > "13.2 ...") kept as context. One clause = one chunk;
+             path ("7. Schedule B: ..." > "7.2 ...") kept as context. One clause = one chunk;
              unrelated clauses are never merged to reach a size. Long clauses split only at
              paragraph breaks.
   text       text under an unnumbered heading or no heading (paragraph groups)

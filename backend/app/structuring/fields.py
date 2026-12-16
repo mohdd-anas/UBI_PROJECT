@@ -130,7 +130,7 @@ def document_date(pages: list[Page]) -> Field | None:
                         f.status = "needs_review"
                         f.checks = {"ambiguous_day_month": True, "read_as": "day/month/year"}
                     return f
-    # Unlabelled: a single date in the document's top rows (e.g. "NST-441 | 02 DEC 2026 | INR").
+    # Unlabelled: a single date in the document's top rows (e.g. "INV-123 | 02 DEC 2026 | INR").
     found = []
     for row in pages[0].rows[:4]:
         for seg in row.segments:
