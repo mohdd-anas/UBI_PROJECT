@@ -1,7 +1,7 @@
 """Runs one claimed job through the pipeline.
 
     claim -> for each stage not yet checkpointed:
-                 compute (no DB)  ->  [txn: assert lease, write output, checkpoint stage]
+                 [load (short read)] -> compute (no DB) ->  [txn: assert lease, write output, checkpoint stage]
           -> [txn: assert lease, document READY, job succeeded, bump client index_version]
 
 Failures:
@@ -63,7 +63,11 @@ def _run_pipeline(conn: Connection, job, worker_id: str) -> None:
             continue  # checkpointed by an earlier attempt: skip, do not redo or duplicate
         _set_current_stage(conn, job, worker_id, stage)
         faults.maybe_inject(job.fault_injection, stage.name, job.attempts)
-        result = stage.compute(doc, data, StageContext(heartbeat=_heartbeat(job, worker_id)))
+        inputs = None
+        if stage.load:
+            inputs = stage.load(conn, doc)
+            conn.rollback()  # short read only; compute runs without an open transaction
+        result = stage.compute(doc, data, StageContext(heartbeat=_heartbeat(job, worker_id), inputs=inputs))
         queue.assert_lease(conn, job, worker_id)
         stage.write(conn, doc, result)
         conn.execute(

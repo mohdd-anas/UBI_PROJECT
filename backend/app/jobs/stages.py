@@ -1,8 +1,11 @@
 """Pipeline stages.
 
 Each stage has two halves:
+  load(conn, doc) -> inputs           optional, short read of earlier stages' output
+                                      (e.g. structure reads the stored page layouts)
   compute(doc, data, ctx) -> result   pure work, NO database access (may be slow: OCR, models);
-                                      ctx.heartbeat() renews the job lease during long work
+                                      ctx.heartbeat() renews the job lease during long work,
+                                      ctx.inputs is what load() returned
   write(conn, doc, result)         persists the result; runs inside the runner's transaction
 
 write() must be idempotent: it REPLACES everything the stage owns for this document
@@ -15,7 +18,7 @@ and only the runner's final publish step sets READY, after EVERY stage (includin
 index) has succeeded.
 
 TEMPORARY (development only): stages with implemented=False are placeholders that
-do nothing yet (after Phase 3: structure and index). While any placeholder remains, READY means "the pipeline ran to the
+do nothing yet (after Phase 4: index only). While any placeholder remains, READY means "the pipeline ran to the
 end", NOT "searchable": PIPELINE_SEARCHABLE is False and the API reports
 searchable=false for every document. Search (Phase 5) must filter
 documents.status = 'READY' and relies on index being real by then.
@@ -39,6 +42,7 @@ def _no_heartbeat() -> None:
 @dataclass
 class StageContext:
     heartbeat: Callable[[], None] = field(default=_no_heartbeat)
+    inputs: Any = None
 
 
 @dataclass(frozen=True)
@@ -49,6 +53,7 @@ class Stage:
     compute: Callable[[Row, bytes, StageContext], Any]
     write: Callable[[Connection, Row, Any], None]
     implemented: bool = True
+    load: Callable[[Connection, Row], Any] | None = None
 
 
 # ------------------------------------------------------------------ inspect (real)
@@ -187,6 +192,50 @@ def extract_write(conn: Connection, doc: Row, result) -> None:
     )
 
 
+# ------------------------------------------------------------------ structure (real, Phase 4)
+
+
+def structure_load(conn: Connection, doc: Row) -> list[dict]:
+    rows = conn.execute(
+        text(
+            "SELECT page_no, method, width, height, layout FROM document_pages "
+            "WHERE document_id = :d AND firm_id = :f AND client_id = :c ORDER BY page_no"
+        ),
+        {"d": doc.id, "f": doc.firm_id, "c": doc.client_id},
+    ).mappings().all()
+    return [dict(r) for r in rows]
+
+
+def structure_compute(doc: Row, data: bytes, ctx: StageContext | None = None):
+    """Document type, fields, parties, line items, totals and reconciliation from the stored
+    page layouts (app.structuring). Pure computation over Phase 3 output: no OCR, no DB.
+    Ambiguity is NOT an error: it becomes statuses and warnings and the document continues."""
+    import time
+
+    from app.jobs.errors import LeaseLost, TransientError
+    from app.llm.fields import get_field_provider
+    from app.structuring.structure import structure_document
+
+    pages = (ctx.inputs if ctx else None) or []
+    if not pages or any(p["layout"] is None for p in pages):
+        raise TransientError("EXTRACTION_MISSING", "page layouts are missing; extraction must run first")
+    started = time.perf_counter()
+    try:
+        result = structure_document(pages, get_field_provider())
+    except LeaseLost:
+        raise
+    except Exception as exc:  # a bug or bad data: bounded retries, then FAILED (EXTRACTION)
+        raise TransientError("STRUCTURING_ERROR", f"{type(exc).__name__}: {exc}") from exc
+    return result, int((time.perf_counter() - started) * 1000)
+
+
+def structure_write(conn: Connection, doc: Row, computed) -> None:
+    from app.structuring.store import replace_structure
+
+    result, ms = computed
+    replace_structure(conn, doc, result, ms)
+
+
 # ------------------------------------------------------------------ placeholders
 
 
@@ -201,8 +250,7 @@ def _not_yet_implemented_write(conn: Connection, doc: Row, result: None) -> None
 STAGES: list[Stage] = [
     Stage("inspect", "EXTRACTING", "EXTRACTION", inspect_compute, inspect_write),
     Stage("extract", "EXTRACTING", "EXTRACTION", extract_compute, extract_write),
-    Stage("structure", "STRUCTURING", "EXTRACTION", _not_yet_implemented_compute, _not_yet_implemented_write,
-          implemented=False),  # Phase 4
+    Stage("structure", "STRUCTURING", "EXTRACTION", structure_compute, structure_write, load=structure_load),
     Stage("index", "INDEXING", "INDEXING", _not_yet_implemented_compute, _not_yet_implemented_write,
           implemented=False),  # Phase 5
 ]

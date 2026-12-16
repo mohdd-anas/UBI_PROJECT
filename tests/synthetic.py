@@ -135,3 +135,65 @@ def unfamiliar_invoice_pdf() -> bytes:
     data = doc.tobytes()
     doc.close()
     return data
+
+
+def structure_bytes(data: bytes, content_type: str = "application/pdf", provider=None):
+    """Extract (Phase 3) then structure (Phase 4) in memory, exactly as the worker does,
+    via the same JSON round-trip the database applies to stored layouts."""
+    import json
+
+    from app.extraction.pipeline import extract_document
+    from app.structuring.structure import structure_document
+
+    ext = extract_document(content_type, data)
+    rows = [{"page_no": p.page_no, "method": p.method, "width": p.width, "height": p.height,
+             "layout": json.loads(json.dumps({**p.layout_json(), "quality": p.quality}, default=float))}
+            for p in ext.pages]
+    return structure_document(rows, provider)
+
+
+def invoice_pdf(lines: list[tuple[float, float, str]], header: list[str], rows: list[list[str]],
+                after: list[tuple[float, float, str]] = (), table_y: float = 200, col_widths=None,
+                summary_rows: list[list[str]] = (), size=A4) -> bytes:
+    """One-page invoice: free text `lines` (x, y, text), a ruled item table at `table_y`
+    (header + rows + optional summary rows inside the grid), then `after` lines placed
+    relative to the bottom of the table (y offsets)."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=size[0], height=size[1])
+    for x, y, t in lines:
+        page.insert_text((x, y), t, fontsize=10)
+    n = len(header)
+    widths = col_widths or [(size[0] - 100) / n] * n
+    y = table_y
+    for r in [header] + rows + list(summary_rows):
+        x = 50
+        for c, w in enumerate(widths):
+            page.draw_rect(pymupdf.Rect(x, y, x + w, y + 22), color=(0, 0, 0), width=0.6)
+            if c < len(r) and r[c]:
+                page.insert_text((x + 4, y + 15), r[c], fontsize=9)
+            x += w
+        y += 22
+    for x, dy, t in after:
+        page.insert_text((x, y + dy), t, fontsize=10)
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+def party_block_invoice(manufacturer: str | None, seller="Harbour Tools Ltd", seller_gstin="29ABCDE1234F1Z5",
+                        manufacturer_gstin: str | None = None) -> bytes:
+    """Heading-style party blocks (SELLER | BUYER) with an optional Manufacturer line."""
+    lines = [
+        (50, 50, "TAX INVOICE"),
+        (50, 70, "Invoice No: HT-9001"), (330, 70, "Invoice Date: 05/11/2026"),
+        (50, 100, "SELLER"), (330, 100, "BUYER"),
+        (50, 118, f"Name: {seller}"), (330, 118, "Name: Lakeside Builders"),
+        (50, 136, f"GSTIN: {seller_gstin}"), (330, 136, "GSTIN: 27PQRSX6789K1Z2"),
+    ]
+    if manufacturer:
+        lines.append((50, 154, f"Manufacturer: {manufacturer}"))
+    if manufacturer_gstin:
+        lines.append((50, 172, f"Manufacturer GSTIN: {manufacturer_gstin}"))
+    return invoice_pdf(lines, ["Description", "Qty", "Rate", "Amount"],
+                       [["Torque wrench", "2", "1,500.00", "3,000.00"]],
+                       after=[(330, 25, "Total: INR 3,000.00")], table_y=200)

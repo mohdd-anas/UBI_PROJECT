@@ -1,9 +1,12 @@
-"""Measure extraction time for representative inputs (for HLD capacity assumptions).
+"""Measure extraction (Phase 3) and structuring (Phase 4) time separately for
+representative inputs (for HLD capacity assumptions).
 
     cd backend && uv run python ../evaluation/extraction_timings.py [FIXTURES_DIR]
 
 Uses the supplied fixtures when available plus one synthetic unfamiliar document.
-Prints one row per document: pages, methods, total and per-page milliseconds.
+Prints one row per document: pages, methods, extraction ms (total and per page), and the
+additional structuring ms (classification, fields, items, reconciliation; no OCR). Structuring
+runs on the stored layout after the same JSON round-trip the database applies.
 """
 
 import os
@@ -14,7 +17,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "backend"), str(ROOT)]
 
+import json  # noqa: E402
+
 from app.extraction.pipeline import extract_document  # noqa: E402
+from app.structuring.structure import structure_document  # noqa: E402
 from tests import synthetic  # noqa: E402
 
 FIXTURES = Path(sys.argv[1] if len(sys.argv) > 1 else os.environ.get("FIXTURES_DIR", ROOT / "UBI_SDE_Dense_Demo_Fixtures"))
@@ -35,12 +41,18 @@ def run(label, content_type, data):
     r = extract_document(content_type, data)
     ms = (time.perf_counter() - t) * 1000
     methods = ",".join(f"{k}:{v}" for k, v in r.summary["methods"].items())
-    print(f"| {label} | {len(r.pages)} | {methods} | {ms:,.0f} | {ms / len(r.pages):,.0f} | {r.summary['flagged_regions']} |")
+    rows = [{"page_no": p.page_no, "method": p.method, "width": p.width, "height": p.height,
+             "layout": json.loads(json.dumps({**p.layout_json(), "quality": p.quality}, default=float))} for p in r.pages]
+    t = time.perf_counter()
+    doc = structure_document(rows)
+    sms = (time.perf_counter() - t) * 1000
+    print(f"| {label} | {len(r.pages)} | {methods} | {ms:,.0f} | {ms / len(r.pages):,.0f} | {r.summary['flagged_regions']} "
+          f"| {doc.document_type} | {len(doc.line_items)} | {sms:,.1f} |")
 
 
 print(f"cpus visible: {os.cpu_count()}  (OMP_THREAD_LIMIT={os.environ.get('OMP_THREAD_LIMIT', 'unset')})")
-print("| document | pages | methods | total ms | ms/page | flagged regions |")
-print("|---|---|---|---|---|---|")
+print("| document | pages | methods | extract ms | extract ms/page | flagged regions | type | items | structure ms |")
+print("|---|---|---|---|---|---|---|---|---|")
 for label, rel in CASES:
     path = FIXTURES / rel
     if path.exists():

@@ -70,7 +70,8 @@ def test_export_contract(docs, login_as):
     body = r.json()
     assert body["schema"] == "practicedesk.extraction_export/1"
     assert body["document"]["document_id"] == docs["photo"] and body["document"]["searchable"] is False
-    assert body["structured"] is None  # Phase 4
+    assert body["structured"]["schema"] == "practicedesk.structured/1"  # Phase 4 structured result
+    assert body["structured"]["document_id"] == docs["photo"]
     assert body["summary"]["methods"] == {"ocr": 1} and body["summary"]["rotation_corrected_pages"] == [1]
     assert body["summary"]["vision"] == {"provider": "fake", "available": False}
     assert body["warnings"] and all(w["page_no"] == 1 for w in body["warnings"])

@@ -320,6 +320,47 @@ def get_page_image(
                     headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
 
+def _structure(db: Connection, ctx: ClientContext, doc: Row) -> dict | None:
+    """The structured result (JSON contract practicedesk.structured/1), tenant-filtered."""
+    r = db.execute(
+        text(
+            "SELECT result, structurer_version, structure_ms, structured_at, needs_review FROM document_structures "
+            "WHERE document_id = :d AND client_id = :c AND firm_id = :f"
+        ),
+        {"d": doc.id, "c": ctx.client_id, "f": ctx.firm_id},
+    ).one_or_none()
+    if r is None:
+        return None
+    base = f"/api/clients/{ctx.client_id}/documents/{doc.id}"
+    return {
+        **r.result,
+        "document_id": str(doc.id),
+        "needs_review": r.needs_review,
+        "structurer_version": r.structurer_version,
+        "structure_ms": r.structure_ms,
+        "structured_at": r.structured_at.isoformat(),
+        # evidence.page_no + these templates open the cited page and its transcription/boxes
+        "evidence_links": {"page": base + "/pages/{page_no}", "page_image": base + "/pages/{page_no}/image"},
+    }
+
+
+@router.get("/{document_id}/structured")
+def get_structured(
+    document_id: UUID, ctx: ClientContext = Depends(get_client_context), db: Connection = Depends(get_db)
+) -> JSONResponse:
+    """Document type, fields, parties, line items, totals, reconciliation and warnings, each
+    value with its evidence (page, line ids, bbox, source text, status)."""
+    doc = load_document(db, ctx, document_id)
+    body = _structure(db, ctx, doc) if "structure" in doc.completed_stages else None
+    if body is None:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "STRUCTURING_NOT_COMPLETE", "status": doc.status, "failed_stage": doc.failed_stage,
+                    "error_code": doc.error_code},
+        )
+    return JSONResponse(body, headers={"Cache-Control": "private, no-store"})
+
+
 @router.get("/{document_id}/extraction")
 def export_extraction(
     document_id: UUID,
@@ -342,7 +383,7 @@ def export_extraction(
         "summary": doc.extraction_summary,
         "coordinates": COORDINATES,
         "layout_schema": LAYOUT_SCHEMA,
-        "structured": None,  # invoice fields and line items: Phase 4
+        "structured": _structure(db, ctx, doc) if "structure" in doc.completed_stages else None,
         "warnings": [
             {"page_no": p.page_no, **w} for p in pages for w in (p.warnings or [])
         ],
