@@ -26,6 +26,12 @@ class Settings(BaseSettings):
     llm_model_extraction: str = ""
     llm_model_answer: str = ""
 
+    # Sessions / auth
+    session_cookie_name: str = "pd_session"
+    session_ttl_hours: int = 12
+    cookie_secure: bool = False  # set true when served over HTTPS
+    invite_ttl_days: int = 7
+
     # Worker
     worker_heartbeat_seconds: float = 5.0
     worker_stale_after_seconds: float = 30.0

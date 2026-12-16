@@ -1,12 +1,27 @@
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app import diagnostics
+from app.routes import auth, clients, firms, invites
+
+CSRF_HEADER = "x-practicedesk-csrf"
+UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 app = FastAPI(title="Practice Desk", version="0.1.0")
+
+
+@app.middleware("http")
+async def csrf_guard(request: Request, call_next):
+    """Session cookies are SameSite=Lax; additionally every state-changing API call must
+    carry a custom header. Browsers cannot add custom headers to cross-site form posts,
+    and cross-origin fetch with one triggers CORS preflight, which this API never allows."""
+    if request.method in UNSAFE_METHODS and request.url.path.startswith("/api/"):
+        if request.headers.get(CSRF_HEADER) != "1":
+            return JSONResponse({"detail": f"Missing {CSRF_HEADER} header"}, status_code=403)
+    return await call_next(request)
 
 
 @app.get("/api/health")
@@ -20,6 +35,12 @@ def health_deep() -> JSONResponse:
     """Readiness/diagnostics: exercises every heavy dependency. Exposes versions only, never config."""
     result = diagnostics.run_all()
     return JSONResponse(result, status_code=200 if result["ok"] else 503)
+
+
+app.include_router(auth.router)
+app.include_router(firms.router)
+app.include_router(clients.router)
+app.include_router(invites.router)
 
 
 # Built SPA (copied in by the Docker build). Absent in backend-only dev/tests.
