@@ -5,12 +5,13 @@ what automated tests or a recorded manual run demonstrate.
 
 Legend: **DONE** (implemented + tested) · **PARTIAL** (some of it works; gap stated) · **TODO**
 
-Last updated: Phase 2 (document ingestion and durable background jobs).
+Last updated: Phase 3 (document extraction and source evidence).
 
 ## Temporary development behaviour (must be removed before submission)
 
 > **READY currently means "every pipeline stage ran", not "searchable".**
-> The `extract` (Phase 3), `structure` (Phase 4) and `index` (Phase 5) stages are
+> `inspect` and `extract` are real (Phase 3: READY now also means extraction is complete
+> and inspectable). The `structure` (Phase 4) and `index` (Phase 5) stages are still
 > placeholders (`implemented=False` in `backend/app/jobs/stages.py`). While any
 > placeholder exists, `PIPELINE_SEARCHABLE` is `False` and the status API reports
 > `searchable: false` for every document, including READY ones.
@@ -35,7 +36,8 @@ Last updated: Phase 2 (document ingestion and durable background jobs).
 | Accountants switch among assigned clients only | DONE (API) | `test_client_list_shows_only_accessible_clients` |
 | Client users upload/chat only in their own workspace | PARTIAL — upload done; chat not built | `test_client_user_belongs_to_one_workspace`, document access tests |
 | Server-side boundaries for files and status | DONE | `tests/test_documents_access.py` |
-| Server-side boundaries for extracted data, chat history, search, exports, citation links | TODO (those features do not exist yet; same dependency will be used) | route-guard test will cover new routes automatically |
+| Server-side boundaries for extracted pages, layout, page images, extraction export | DONE | `tests/test_extraction_api.py` (other firm, unassigned, assigned, client user, swapped client ID, unauthenticated) |
+| Server-side boundaries for chat history, search, citation links | TODO (features not built; same dependency will be used) | route-guard test covers new routes automatically |
 | Unassigned same-firm member denied a client link | DONE | access matrix |
 | Other-firm member denied a client link | DONE | access matrix |
 | Switching clients does not reuse chat context | TODO (chat) | — |
@@ -63,15 +65,36 @@ Last updated: Phase 2 (document ingestion and durable background jobs).
 
 ## Extraction and evidence (weight 20%)
 
-| Requirement | Status |
-|---|---|
-| Page-by-page transcription in reading order | TODO (Phase 3) |
-| Tables: headers, rows, totals preserved | TODO (Phase 3) |
-| OCR for scanned / mixed pages; handwriting flagged, not guessed | TODO (Phase 3) |
-| Invoice fields, line items, missing ≠ zero, total mismatch reported | TODO (Phase 4) |
-| Evidence: document ID, 1-based page, bbox/text anchor | TODO (Phase 3) |
-| Inspectable transcription/structured data/warnings; JSON export | TODO (Phase 3/4) |
-| Explain clean text vs dense tables vs difficult images | TODO (Phase 3 + docs) |
+| Requirement | Status | Evidence |
+|---|---|---|
+| Accept PDF/PNG/JPEG incl. 24-page agreement; unfamiliar layouts | DONE | `test_24_page_agreement`, `test_unfamiliar_credit_memo_layout`, `test_long_landscape_register_keeps_every_row` |
+| Page-by-page transcription in reading order, 1-based pages | DONE | `test_page_numbers_are_one_based_and_in_order`, `test_reading_order_follows_the_page_not_the_content_stream`, skewed-scan row test |
+| Meaningful column order preserved | DONE (TAB between columns; ruled tables as rows) — two side-by-side *prose* columns are read row by row (documented trade-off) | `test_scanned_pdf_is_ocred_with_word_confidence`, fixture timber row test |
+| Tables: headers, rows, totals, repeated headers across pages | DONE for digital PDFs with ruled/aligned tables (PyMuPDF); summary rows typed separately from items | `test_ruled_table_structure_continuation_and_summary_rows`, `test_173_row_landscape_register` (173/173 rows) |
+| Tables on scanned pages | PARTIAL — rows and column order are kept as TAB-separated lines with word boxes; no cell grid yet (Phase 4 structures invoice rows from this) | timber fixture tests |
+| OCR on scanned pages, PNG, JPEG, scanned PDF | DONE (Tesseract, word confidence, upscaling of small scans) | OCR tests + fixture tests |
+| Rotated images | DONE (Tesseract OSD; trial-OCR fallback when OSD fails or is unsure) | `test_rotated_photo_is_detected_and_corrected` (90/180/270), `test_orientation_fallback_when_osd_fails`, rotated JPEG fixture |
+| Mixed pages (text layer + image regions) | DONE — only image regions without selectable text are OCRed | `test_mixed_page_keeps_text_layer_and_ocrs_only_the_image_region`, `test_digital_pdf_uses_text_layer_without_ocr` |
+| Readable handwritten annotation recognised | PARTIAL — Tesseract reads some handwriting (e.g. "hold for review" on the timber scan); the rest is flagged. The optional vision provider interface exists but no real provider is implemented yet | fixture tests |
+| Ambiguous / illegible flagged, never guessed | DONE — clear / uncertain / illegible / needs_review per line; unread ink (marks OCR skipped) flagged; low-quality page warning | `test_unreadable_marks_are_flagged_not_guessed` (3 placements), legibility unit test, `LOW_OCR_QUALITY` fixture test |
+| Works without paid vision API | DONE — flags + `VISION_UNAVAILABLE` warning, document still READY | `test_no_vision_provider_keeps_flags_and_says_so`, API test |
+| Vision second opinion never overrides OCR silently | DONE (stub provider in tests; real provider not implemented) | vision agree/disagree/illegible/error/cap tests |
+| Evidence: document ID, 1-based page, bbox, source, confidence, status | DONE for lines, words, table cells and flags (normalised boxes in the served page image's frame) | `test_bboxes_are_normalised_and_point_at_the_ink`, rotated-page test |
+| Inspectable transcription, layout, warnings; JSON export | DONE — `/pages`, `/pages/{n}`, `/extraction` (`?download=true`) | `tests/test_extraction_api.py` |
+| Original page rendering for the evidence viewer | DONE — `/pages/{n}/image`, rotation applied, authorised | `test_page_image_is_served_upright`, evidence authorization tests |
+| Invoice fields, line items, missing ≠ zero, total mismatch reported | TODO (Phase 4) | — |
+| Explain clean text vs dense tables vs difficult images | PARTIAL — module docstring `backend/app/extraction/pipeline.py`; HLD/LLD write-up pending | — |
+
+Known extraction limitations (Phase 3):
+- OCR can misread confusable characters with high confidence (e.g. `0`→`O` in an ID on the
+  rotated JPEG). These are not flagged by confidence; Phase 4 format checks (GSTIN shape etc.)
+  should catch them for structured fields.
+- Fully handwritten pages: Tesseract misreads some words with high confidence. The page is
+  marked `quality: low` with a `LOW_OCR_QUALITY` warning, but individual misread words can
+  still look "clear".
+- Tesseract versions differ slightly (local 5.5.4 vs Docker 5.5.0): flag counts on handwritten
+  pages vary by a few regions between them.
+- Digital table detection relies on PyMuPDF; it is CPU-heavy on a 1-CPU host (see timings).
 
 ## Retrieval, citations, no-answer (weight 15%) — all TODO (Phases 5–6)
 
@@ -83,8 +106,29 @@ repeat-query reuse with HIT/MISS and invalidation · open original evidence.
 
 | Requirement | Status |
 |---|---|
-| Repeatable automated tests | DONE so far (96 tests) |
+| Repeatable automated tests | DONE so far (153 tests; 10 of them need the local fixture folder and skip without it) |
+| Extraction timings recorded for capacity planning | DONE — `evaluation/extraction_timings.py`; numbers below |
 | Live demo URL | TODO — host not chosen (Hugging Face Docker Spaces ruled out: paid plan + outbound DB port blocked) |
 | Public repo, README, API contract, `.env.example` | PARTIAL — `.env.example` done |
 | HLD/ and LLD/ folders | TODO |
 | Evaluation with ≥ 6 repeatable checks | TODO |
+
+## Extraction timings (Phase 3, measured 2026-12-16)
+
+`evaluation/extraction_timings.py`, production Docker image, `--cpus=1 --memory=1g` (Apple M-series host, arm64):
+
+| document | pages | method | total | per page |
+|---|---|---|---|---|
+| clean digital invoice | 2 | text layer | 7.6 s | 3.8 s |
+| 173-row register (landscape) | 7 | text layer | 17.1 s | 2.4 s |
+| long agreement | 24 | text layer | 40.2 s | 1.7 s |
+| scanned PDF with handwriting | 2 | OCR | 10.1 s | 5.1 s |
+| scanned PNG | 1 | OCR | 1.8 s | 1.8 s |
+| rotated JPEG | 1 | OCR (+ orientation) | 5.3 s | 5.3 s |
+| mixed packet | 2 | text layer + OCR | 5.1 s | 2.6 s |
+| synthetic unfamiliar credit memo | 2 | text layer | 2.7 s | 1.4 s |
+
+Unrestricted (8 cores): 0.1–0.5 s per digital page, 1.2–3.2 s per OCR page. Most digital-page
+time is PyMuPDF `find_tables`, which scales with the CPU quota (0.6 s → 2.8 s on the first
+page going from unrestricted to 1 CPU). Capacity assumption for the HLD: ~2 s per digital page
+and ~5 s per scanned page per CPU.

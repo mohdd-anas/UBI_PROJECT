@@ -47,6 +47,19 @@ class Settings(BaseSettings):
     per_firm_max_running: int = 1  # fairness: one busy firm cannot take every worker slot
     enable_fault_injection: bool = False  # demo/test only: simulated stage failures
 
+    # Extraction (Phase 3). Thresholds are on Tesseract's 0-100 word confidence.
+    ocr_dpi: int = 300  # PDF pages are rendered at this resolution before OCR
+    ocr_target_long_side_px: int = 3300  # small scans are upscaled towards ~300 dpi A4
+    ocr_max_upscale: float = 2.5
+    ocr_clear_confidence: float = 80.0  # >= this: clear
+    ocr_illegible_confidence: float = 40.0  # < this: illegible (between: uncertain)
+    ocr_page_min_mean_confidence: float = 90.0  # below this an OCR page is "low" quality
+    ocr_page_max_flagged_fraction: float = 0.25  # or when this share of its lines is flagged
+    text_layer_min_chars: int = 20  # fewer selectable chars than this -> OCR the page
+    mixed_min_image_fraction: float = 0.05  # image regions this large without text get OCR
+    vision_max_regions_per_page: int = 8  # cap on external vision calls per page
+    page_image_max_px: int = 2000  # longest side of /pages/{n}/image
+
     # Worker
     worker_concurrency: int = 2
     worker_poll_seconds: float = 1.0

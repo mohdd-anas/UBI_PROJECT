@@ -64,7 +64,12 @@ def test_images_are_inspected_as_one_page(demo_world, login_as):
     run_worker_until_idle()
     detail = asha.get(f"/api/clients/{juniper}/documents/{doc}").json()
     assert detail["status"] == "READY"
-    assert detail["pages"] == [{"page_no": 1, "width": 300.0, "height": 200.0, "text_layer_chars": 0}]
+    (page,) = detail["pages"]
+    assert {k: page[k] for k in ("page_no", "width", "height", "text_layer_chars")} == {
+        "page_no": 1, "width": 300.0, "height": 200.0, "text_layer_chars": 0}
+    # A blank image is extracted (OCR) and honestly reported as having no readable text.
+    assert page["extracted"] is True and page["method"] == "ocr"
+    assert "NO_TEXT_FOUND" in {w["code"] for w in page["warnings"]}
 
 
 def test_ready_is_never_searchable_while_pipeline_has_placeholder_stages(demo_world, login_as):

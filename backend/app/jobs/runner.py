@@ -15,10 +15,11 @@ import logging
 
 from sqlalchemy import Connection, text
 
+from app.config import get_settings
 from app.db import get_engine
 from app.jobs import faults, queue
 from app.jobs.errors import LeaseLost, PermanentError, StageError
-from app.jobs.stages import STAGES, Stage
+from app.jobs.stages import STAGES, Stage, StageContext
 
 log = logging.getLogger("practicedesk.jobs")
 
@@ -62,7 +63,7 @@ def _run_pipeline(conn: Connection, job, worker_id: str) -> None:
             continue  # checkpointed by an earlier attempt: skip, do not redo or duplicate
         _set_current_stage(conn, job, worker_id, stage)
         faults.maybe_inject(job.fault_injection, stage.name, job.attempts)
-        result = stage.compute(doc, data)
+        result = stage.compute(doc, data, StageContext(heartbeat=_heartbeat(job, worker_id)))
         queue.assert_lease(conn, job, worker_id)
         stage.write(conn, doc, result)
         conn.execute(
@@ -97,6 +98,25 @@ def _run_pipeline(conn: Connection, job, worker_id: str) -> None:
     )
     queue.record_event(conn, job, "READY", attempt=job.attempts)
     conn.commit()
+
+
+def _heartbeat(job, worker_id: str):
+    """Renews the lease during long stage work (own short transaction, no open txn on conn).
+    Raises LeaseLost if another worker has reclaimed the job, which stops the work early."""
+    import time
+
+    last = [time.monotonic()]
+    interval = max(1.0, get_settings().job_lease_seconds / 3)
+
+    def beat() -> None:
+        if time.monotonic() - last[0] < interval:
+            return
+        with get_engine().connect() as c:
+            queue.assert_lease(c, job, worker_id)
+            c.commit()
+        last[0] = time.monotonic()
+
+    return beat
 
 
 def _set_current_stage(conn: Connection, job, worker_id: str, stage: Stage) -> None:

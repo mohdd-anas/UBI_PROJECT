@@ -4,7 +4,7 @@ a document is only ever looked up together with the authorized firm_id + client_
 from urllib.parse import quote
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from sqlalchemy import Connection, Row, text
@@ -16,6 +16,8 @@ from app.documents.ingest import ingest_file
 from app.jobs import faults
 from app.jobs.errors import NON_RETRYABLE_CODES
 from app.jobs.queue import requeue_failed
+from app.extraction.model import COORDINATES, LAYOUT_SCHEMA
+from app.extraction.render import render_page_png
 from app.jobs.stages import PIPELINE_SEARCHABLE, PLACEHOLDER_STAGES, STAGE_NAMES, STAGE_PHASE
 
 router = APIRouter(prefix="/api/clients/{client_id}/documents", tags=["documents"])
@@ -83,7 +85,7 @@ def load_document(db: Connection, ctx: ClientContext, document_id: UUID) -> Row:
             """
             SELECT d.id, d.filename, d.content_type, d.size_bytes, d.sha256, d.page_count, d.status,
                    d.current_stage, d.completed_stages, d.failed_stage, d.error_code, d.error_message,
-                   d.created_at, d.updated_at, d.ready_at,
+                   d.created_at, d.updated_at, d.ready_at, d.extraction_summary,
                    j.id AS job_id, j.status AS job_status, j.attempts, j.max_attempts, j.run_after, j.last_error
             FROM documents d JOIN jobs j ON j.document_id = d.id
             WHERE d.id = :d AND d.client_id = :c AND d.firm_id = :f
@@ -156,13 +158,7 @@ def get_document(
     document_id: UUID, ctx: ClientContext = Depends(get_client_context), db: Connection = Depends(get_db)
 ) -> dict:
     doc = load_document(db, ctx, document_id)
-    pages = db.execute(
-        text(
-            "SELECT page_no, width, height, text_layer_chars FROM document_pages "
-            "WHERE document_id = :d AND client_id = :c AND firm_id = :f ORDER BY page_no"
-        ),
-        {"d": doc.id, "c": ctx.client_id, "f": ctx.firm_id},
-    ).all()
+    pages = _page_rows(db, ctx, doc.id)
     events = db.execute(
         text(
             "SELECT event, attempt, stage, detail, created_at FROM document_events "
@@ -172,10 +168,8 @@ def get_document(
     ).all()
     return {
         **_summary(doc),
-        "pages": [
-            {"page_no": p.page_no, "width": p.width, "height": p.height, "text_layer_chars": p.text_layer_chars}
-            for p in pages
-        ],
+        "extraction_summary": doc.extraction_summary,
+        "pages": [_page_summary(p) for p in pages],
         "events": [
             {"event": e.event, "attempt": e.attempt, "stage": e.stage, "detail": e.detail,
              "at": e.created_at.isoformat()}
@@ -224,3 +218,137 @@ def download_original(
             "Cache-Control": "private, no-store",
         },
     )
+
+
+# ------------------------------------------------------------------ extraction inspection (Phase 3)
+# Every route below first resolves the document through load_document (authorized firm +
+# client), then reads page rows filtered by the same firm_id/client_id.
+
+PAGE_COLUMNS = (
+    "page_no, width, height, text_layer_chars, rotation_applied, method, ocr_confidence, flagged_regions, "
+    "warnings, extractor_version, extract_ms, extracted_at"
+)
+
+
+def _page_rows(db: Connection, ctx: ClientContext, document_id, *, page_no: int | None = None, full: bool = False):
+    cols = PAGE_COLUMNS + (", transcription, layout" if full else "")
+    sql = f"SELECT {cols} FROM document_pages WHERE document_id = :d AND client_id = :c AND firm_id = :f"
+    params = {"d": document_id, "c": ctx.client_id, "f": ctx.firm_id}
+    if page_no is not None:
+        sql += " AND page_no = :p"
+        params["p"] = page_no
+    return db.execute(text(sql + " ORDER BY page_no"), params).all()
+
+
+def _page_summary(p: Row) -> dict:
+    return {
+        "page_no": p.page_no,
+        "width": p.width,
+        "height": p.height,
+        "text_layer_chars": p.text_layer_chars,
+        "extracted": p.extracted_at is not None,
+        "method": p.method,
+        "rotation_applied": p.rotation_applied,
+        "ocr_confidence": p.ocr_confidence,
+        "flagged_regions": p.flagged_regions,
+        "warnings": p.warnings,
+        "extract_ms": p.extract_ms,
+    }
+
+
+def _page_full(p: Row, document_id) -> dict:
+    layout = p.layout or {}
+    return {
+        **_page_summary(p),
+        "document_id": str(document_id),
+        "quality": layout.get("quality"),
+        "extractor_version": p.extractor_version,
+        "transcription": p.transcription,
+        "layout": layout,
+    }
+
+
+def _require_extracted(doc: Row) -> None:
+    if "extract" not in doc.completed_stages:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "EXTRACTION_NOT_COMPLETE", "status": doc.status, "failed_stage": doc.failed_stage,
+                    "error_code": doc.error_code},
+        )
+
+
+@router.get("/{document_id}/pages")
+def list_pages(
+    document_id: UUID, ctx: ClientContext = Depends(get_client_context), db: Connection = Depends(get_db)
+) -> dict:
+    doc = load_document(db, ctx, document_id)
+    return {"document_id": str(doc.id), "pages": [_page_summary(p) for p in _page_rows(db, ctx, doc.id)]}
+
+
+@router.get("/{document_id}/pages/{page_no}")
+def get_page(
+    document_id: UUID,
+    page_no: int = Path(ge=1),
+    ctx: ClientContext = Depends(get_client_context),
+    db: Connection = Depends(get_db),
+) -> dict:
+    doc = load_document(db, ctx, document_id)
+    _require_extracted(doc)
+    rows = _page_rows(db, ctx, doc.id, page_no=page_no, full=True)
+    if not rows:
+        raise HTTPException(status_code=404, detail="Page not found")
+    return _page_full(rows[0], doc.id)
+
+
+@router.get("/{document_id}/pages/{page_no}/image")
+def get_page_image(
+    document_id: UUID,
+    page_no: int = Path(ge=1),
+    max_px: int | None = Query(default=None, ge=200, le=3000),
+    ctx: ClientContext = Depends(get_client_context),
+    db: Connection = Depends(get_db),
+) -> Response:
+    """The original page as PNG, rotated like the extraction so evidence boxes line up."""
+    doc = load_document(db, ctx, document_id)
+    rows = _page_rows(db, ctx, doc.id, page_no=page_no)
+    if not rows:
+        raise HTTPException(status_code=404, detail="Page not found")
+    data = db.execute(text("SELECT data FROM document_blobs WHERE document_id = :d"), {"d": doc.id}).scalar_one()
+    png = render_page_png(doc.content_type, bytes(data), page_no, rows[0].rotation_applied,
+                          max_px or get_settings().page_image_max_px)
+    return Response(content=png, media_type="image/png",
+                    headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+
+
+@router.get("/{document_id}/extraction")
+def export_extraction(
+    document_id: UUID,
+    download: bool = False,
+    ctx: ClientContext = Depends(get_client_context),
+    db: Connection = Depends(get_db),
+) -> JSONResponse:
+    """JSON export of the whole extraction: per-page transcription, layout/evidence and warnings."""
+    doc = load_document(db, ctx, document_id)
+    _require_extracted(doc)
+    pages = _page_rows(db, ctx, doc.id, full=True)
+    base = f"/api/clients/{ctx.client_id}/documents/{doc.id}"
+    body = {
+        "schema": "practicedesk.extraction_export/1",
+        "document": {
+            "document_id": str(doc.id), "filename": doc.filename, "content_type": doc.content_type,
+            "sha256": doc.sha256, "page_count": doc.page_count, "status": doc.status,
+            "searchable": doc.status == "READY" and PIPELINE_SEARCHABLE,
+        },
+        "summary": doc.extraction_summary,
+        "coordinates": COORDINATES,
+        "layout_schema": LAYOUT_SCHEMA,
+        "structured": None,  # invoice fields and line items: Phase 4
+        "warnings": [
+            {"page_no": p.page_no, **w} for p in pages for w in (p.warnings or [])
+        ],
+        "pages": [{**_page_full(p, doc.id), "image_url": f"{base}/pages/{p.page_no}/image"} for p in pages],
+    }
+    headers = {"Cache-Control": "private, no-store"}
+    if download:
+        headers["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote(doc.filename + '.extraction.json')}"
+    return JSONResponse(body, headers=headers)
