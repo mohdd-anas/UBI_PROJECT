@@ -3,9 +3,54 @@
 Source of truth: *UBI SDE Take-Home — Practice Desk* brief. Status is based only on
 what automated tests or a recorded manual run demonstrate.
 
-Legend: **DONE** (implemented + tested) · **PARTIAL** (some of it works; gap stated) · **TODO**
+Legend: **DONE** (implemented + tested) · **PARTIAL** (some of it works; gap stated) · **TODO** · **NOT REQUIRED**
 
-Last updated: Phase 7 (reviewer UI, local scripted walkthrough, deployment readiness).
+Last updated: final submission preparation (2026-12-17). The final matrix is directly below;
+the per-phase sections after it keep the detailed evidence.
+
+## Final requirement matrix (brief → status)
+
+| # | Requirement (brief) | Status | Evidence |
+|---|---|---|---|
+| T1 | Firm = tenant, isolated from other firms (**required**) | DONE | `tests/test_tenant_isolation.py`, `test_documents_access.py`, composite FKs (`LLD/data-model.md`), evaluation 16 |
+| T2 | Solo accountant can create a one-person practice; signup never grants another firm | DONE (API) | `test_signup_creates_a_new_one_person_practice`, `test_signup_never_joins_an_existing_firm` |
+| T3 | Owner/admin create client workspaces and assign accountants; invite people | DONE (API) / PARTIAL (no UI screens) | `test_only_owner_or_admin_manages_clients_and_members`, invite tests; UI uses seeded memberships (allowed by the brief) |
+| T4 | Accountants switch among assigned clients; client users only in their own workspace (**required**) | DONE | access matrix, `test_client_user_belongs_to_one_workspace`, UI switcher, evaluation 17 |
+| T5 | Batches; up to 50 PDFs per client; PNG and JPEG | DONE | `test_batch_upload_of_pdf_png_jpeg`, `test_workspace_pdf_limit` |
+| T6 | Active firm and client clear in the UI | DONE | top bar; walkthrough |
+| T7 | Server-side boundaries for files, status, extracted data, chat history, search, exports, citation links | DONE | `test_extraction_api.py`, `test_structured_api.py`, `test_query_api.py`, `test_route_guards.py`, evaluation 16/17/20 |
+| T8 | Switching clients does not reuse chat context | DONE | `test_switching_clients_does_not_carry_evidence`, `test_follow_up_is_bound_to_user_and_client`; UI remounts the workspace |
+| E1 | Accept PDF/PNG/JPEG incl. 24-page agreement; unfamiliar layouts; documented limits; clear rejections | DONE | evaluation 1–5, 13; `test_unfamiliar_credit_memo_layout`; README limits |
+| E2 | Page-by-page transcription, reading order, column order, table headers/rows/totals | DONE (scanned tables: rows + column order, no cell grid) | evaluation 1, 5; extraction tests |
+| E3 | Legible text on scanned and mixed pages; readable handwritten annotation | DONE / PARTIAL (handwriting partly read, rest flagged) | evaluation 2–4; limitation in `evaluation/results.md` |
+| E4 | Ambiguous / illegible regions flagged, not guessed | DONE | `test_unreadable_marks_are_flagged_not_guessed`, evaluation 3 |
+| E5 | Invoice vendor, number, date, currency, line items, total; missing ≠ zero; mismatch reported not corrected | DONE | evaluation 6–8 |
+| E6 | Evidence: document id, 1-based page, bbox/anchor; inspectable transcription, structured data, warnings; JSON export | DONE | `/pages`, `/structured`, `/extraction`; evidence viewer |
+| E7 | Explain clean text vs dense tables vs difficult images; when external steps run and how failures are handled | DONE | `HLD/README.md` §5, `LLD/processing.md` §7 |
+| B1 | Upload acknowledged with stable id before processing; Queued/Processing/Ready/Failed; extraction vs indexing failure | DONE | `test_valid_upload_returns_stable_ids_immediately_without_processing`, `tests/test_jobs.py` |
+| B2 | Previously indexed docs searchable while new ones process; new doc searchable when ready; no incomplete index | DONE | evaluation 15 |
+| B3 | Same bytes → no duplicate searchable record; same filename ≠ same document; safe retry after partial writes | DONE | evaluation 11–12; idempotency tests |
+| B4 | Broken file / failed step does not block others; one safe recovery path; persistence, retry limits, restart documented; no infinite retry | DONE | evaluation 13–14; `LLD/processing.md` |
+| S1 | HLD: assumptions (users, inflow, queries), what scales separately, backlog/slow-query detection, OCR fairness, slow/unavailable dependencies, storage/indexing/cost trade-offs | DONE | `HLD/production-scale.md` |
+| R1 | Chat over READY documents of the selected client in the authorised firm; answer + passage + section/context + navigable document/page citation; one document or whole workspace | DONE | evaluation 9, 20–22; `test_document_filter_must_belong_to_the_authorized_client` |
+| R2 | Bill-to, seller, manufacturer, GST registrant separated; unestablished relationship/GSTIN → say so | DONE | evaluation 21–22; `test_manufacturer_gstin_alone_is_not_found` |
+| R3 | Buried clause found at clause level with context; not the whole agreement as context | DONE | evaluation 9 |
+| R4 | "Not found in the indexed documents"; conflicts/amendments shown with citations | DONE | evaluation 10, 23 (limitations L1–L3 documented in `evaluation/results.md`) |
+| R5 | Reuse on the search path: reuse vs fresh visible; scope, key, size/lifetime; invalidation on index/filter/model change; no stale evidence | DONE | evaluation 18–19; `LLD/retrieval.md` §7 |
+| R6 | Simple way to open original evidence; upload, job status, inspect extraction, search, view evidence | DONE | UI evidence viewer; walkthrough |
+| D1 | Demo: selectable + scanned invoice; long-agreement clause + one unanswered query; upload while querying; duplicate; bad file; two firms, ≥ 2 clients; steel question in Juniper and Meridian; denials; one firm queries while another processes | DONE | `scripts/demo_walkthrough.md` (23 steps), evaluation |
+| D2 | ≥ 6 repeatable checks with input / expected / observed / note; one limitation; repeat-query reuse check | DONE | `evaluation/results.md` (24 checks) |
+| X1 | Live demo URL usable without installing anything | DONE | Render Free + Neon (cold start after idle) |
+| X2 | Public repo with source, dependency setup, config example without secrets, README, API/output contract, test instructions, local commands | DONE | `README.md`, `.env.example`, `LLD/api.md`, `backend/uv.lock`, `frontend/package-lock.json` |
+| X3 | Top-level `HLD/` with system diagram (upload, processing, indexing, chat, firm/client boundaries), scale assumptions, signals, capacity, limits, costs | DONE | `HLD/` |
+| X4 | Top-level `LLD/` with API contracts, data model, access checks, job states, retry and dedup rules, citation mapping, upload-to-search sequence | DONE | `LLD/` |
+| X5 | Evidence and evaluation + implementation note | DONE | `evaluation/results.md`, `HLD/README.md` §5, `LLD/` |
+| X6 | No credentials in the repository; tools/APIs disclosed in README | DONE | secret scan of tree and history; README "External tools and APIs" |
+| N1 | Billing / subscriptions; paid accounts; GPU | NOT REQUIRED | brief |
+
+Remaining PARTIAL items (accepted, documented): firm administration has API endpoints and tests
+but no UI screens (T3); handwriting is partly read and otherwise flagged (E3); scanned tables are
+kept as rows with column order rather than a cell grid (E2).
 
 ## READY semantics (final since Phase 5)
 
@@ -45,16 +90,16 @@ Last updated: Phase 7 (reviewer UI, local scripted walkthrough, deployment readi
 |---|---|---|
 | Accept PDF, PNG, JPEG; batches | DONE | `test_batch_upload_of_pdf_png_jpeg` |
 | Type from bytes, not extension | DONE | `test_type_is_detected_from_bytes_not_extension` |
-| Documented limits; reject unsupported/oversized/unreadable clearly | DONE (limits in `backend/app/config.py`; README pending) | upload + job failure tests |
+| Documented limits; reject unsupported/oversized/unreadable clearly | DONE (limits in `backend/app/config.py`, README and `LLD/processing.md`) | upload + job failure tests |
 | Up to 50 PDFs per client workspace | DONE | `test_workspace_pdf_limit` |
 | Stable document/job ID without waiting for processing | DONE | `test_valid_upload_returns_stable_ids_immediately_without_processing` |
-| Status Queued / Processing / Ready / Failed; extraction vs indexing failure | DONE (READY semantics temporary — see above) | `tests/test_jobs.py` |
+| Status Queued / Processing / Ready / Failed; extraction vs indexing failure | DONE | `tests/test_jobs.py` |
 | Same bytes in a workspace → no duplicate record/job | DONE | dedup tests |
 | Same filename, different bytes → new document | DONE | `test_same_filename_different_bytes_is_a_new_document` |
 | Retry safe even after partial writes | DONE | checkpoint + idempotent stage tests |
 | Broken file fails without blocking other jobs | DONE | `test_corrupt_file_fails_in_extraction_without_retry_and_without_blocking_others` |
 | Demonstrated recovery after simulated transient error | DONE | `test_transient_indexing_failure_recovers_automatically`, manual retry test |
-| Bounded retries; persistence; restart behaviour | DONE (doc in LLD pending) | lease / crash / restart tests |
+| Bounded retries; persistence; restart behaviour | DONE (`LLD/processing.md` §4–5) | lease / crash / restart tests |
 | Fairness: one busy firm cannot starve others | DONE (soft per-firm cap) | `test_busy_firm_does_not_starve_another_firm` |
 | Previously indexed docs stay searchable while new ones process | DONE | `test_only_ready_documents_are_searchable`, `test_failed_indexing_keeps_older_documents_searchable` |
 | New document searchable when ready; never serve incomplete index | DONE | `test_only_ready_documents_are_searchable` (B QUEUED → not returned; B READY → returned; B back to PROCESSING → hidden though chunks exist), `test_reindexing_replaces_chunks_and_a_failed_partial_write_leaves_no_trace` |
@@ -79,7 +124,7 @@ Last updated: Phase 7 (reviewer UI, local scripted walkthrough, deployment readi
 | Inspectable transcription, layout, warnings; JSON export | DONE — `/pages`, `/pages/{n}`, `/extraction` (`?download=true`) | `tests/test_extraction_api.py` |
 | Original page rendering for the evidence viewer | DONE — `/pages/{n}/image`, rotation applied, authorised | `test_page_image_is_served_upright`, evidence authorization tests |
 | Invoice fields, line items, missing ≠ zero, total mismatch reported | DONE — see "Structured extraction" below | `tests/test_structuring.py`, `tests/test_fixture_structuring.py`, `tests/test_structured_api.py` |
-| Explain clean text vs dense tables vs difficult images | PARTIAL — module docstring `backend/app/extraction/pipeline.py`; HLD/LLD write-up pending | — |
+| Explain clean text vs dense tables vs difficult images | DONE — `HLD/README.md` §5, `LLD/processing.md` §7 | — |
 
 Known extraction limitations (Phase 3):
 - OCR can misread confusable characters with high confidence (e.g. `0`→`O` in an ID on the
@@ -245,12 +290,12 @@ copied link is the API's JSON 403 (the UI itself never offers another client's l
 
 | Requirement | Status |
 |---|---|
-| Repeatable automated tests | DONE so far (333 tests; 34 of them need the local fixture folder and skip without it) |
+| Repeatable automated tests | DONE (341 tests; the `tests/test_fixture_*.py` tests need the local fixture folder and skip without it) |
 | Extraction, structuring and retrieval timings recorded for capacity planning | DONE — `evaluation/extraction_timings.py`, `evaluation/retrieval_timings.py`; numbers below |
-| Live demo URL | TODO — target chosen: Render paid web service + Neon Postgres/pgvector; readiness notes in `docs/DEPLOYMENT.md` (env-only config, Secure cookies forced when `APP_ENV=production`, migrations in `start.sh`, worker in the same container, no filesystem persistence); not deployed yet |
-| Public repo, README, API contract, `.env.example` | PARTIAL — `.env.example` done |
-| HLD/ and LLD/ folders | TODO |
-| Evaluation with ≥ 6 repeatable checks | TODO |
+| Live demo URL | DONE — Render Free web service (Docker) + Neon Free PostgreSQL/pgvector; `docs/DEPLOYMENT.md`; free-tier limits documented |
+| Public repo, README, API contract, `.env.example` | DONE — `README.md`, `LLD/api.md`, `.env.example` |
+| HLD/ and LLD/ folders | DONE — `HLD/README.md`, `HLD/production-scale.md`, `LLD/*.md` (Mermaid diagrams) |
+| Evaluation with ≥ 6 repeatable checks | DONE — 24 checks in `evaluation/results.md` |
 
 ## Extraction timings (Phase 3, measured 2026-12-16)
 

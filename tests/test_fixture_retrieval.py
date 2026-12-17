@@ -75,6 +75,20 @@ def test_juniper_timber_supplier_gstin_is_reported_as_read_and_flagged(corpus):
     assert body["citations"][0]["filename"] == "02_timber_handwritten_scan.pdf" and body["citations"][0]["page_no"] == 1
 
 
+def test_juniper_official_two_part_question(corpus):
+    """The brief's exact Juniper question: three suppliers, then the timber supplier's GSTIN only."""
+    body = ask(corpus, "Juniper Transit", "Who supplied our steel stock, timber and safety shoes? "
+                                          "What GSTIN is listed for the timber supplier?")
+    assert body["status"] == "answered"
+    suppliers = [c for c in body["claims"] if c["text"].startswith("Supplier (seller):")]
+    assert {s["text"].split(":")[1].split("(")[0].strip() for s in suppliers} == {
+        "Northforge Steelworks", "Cedarline Timber Company", "Dockstep Industrial Footwear"}
+    assert cites(body, "Supplier (seller): Cedarline Timber Company") == {"02_timber_handwritten_scan.pdf"}
+    gstin = [c for c in body["claims"] if "GSTIN" in c["text"]]
+    assert len(gstin) == 1 and "Cedarline Timber Company" in gstin[0]["text"] and "needs review" in gstin[0]["text"]
+    assert "Lockstep" not in body["answer"]
+
+
 def test_meridian_supplier_manufacturer_and_registration_are_kept_apart(corpus):
     body = ask(corpus, "Meridian Venue Works",
                "Who supplied our steel, who manufactured it, and what GSTIN belongs to the manufacturer?")
@@ -114,6 +128,8 @@ def test_cedar_notice_does_not_state_the_deadline(corpus):
     ("Cedar Fulfilment", "What is the insurance policy number for shipment TC-7713?"),
     ("Juniper Transit", "What is the bank account number of Northforge Steelworks?"),
     ("Juniper Transit", "What is the GSTIN of the manufacturer of the safety shoes?"),
+    ("Juniper Transit", "Who is the CEO of Northforge Steelworks?"),
+    ("Meridian Venue Works", "Who is the director of Rivetlane Metals Distribution?"),
 ])
 def test_unanswerable_questions(corpus, client, question):
     body = ask(corpus, client, question)

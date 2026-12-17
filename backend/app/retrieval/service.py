@@ -6,7 +6,7 @@
 
 Previous questions are never added to a new prompt, so switching clients cannot carry
 evidence across workspaces. index_version (bumped when a document becomes READY) is
-recorded with every answer; Phase 6 will key its cache on it.
+recorded with every answer and is part of the query-cache key (retrieval/cache.py).
 """
 
 import time

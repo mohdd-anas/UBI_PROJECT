@@ -90,8 +90,10 @@ def _covers(term: str, words: set[str]) -> bool:
 
 
 def _clauses(question: str) -> list[list[str]]:
-    q = question.lower().replace("?", " ")
-    parts = re.split(r",|;|\band\s+(?=(?:who|what|which|where|when|whose|how)\b)", q)
+    # A question mark ends a sentence: "... safety shoes? What GSTIN ..." is two clauses, so the
+    # goods of the first question are not attached to the second.
+    q = question.lower()
+    parts = re.split(r"[?,;]|\band\s+(?=(?:who|what|which|where|when|whose|how)\b)", q)
     return [_words(p) for p in parts if _words(p)]
 
 
@@ -279,9 +281,20 @@ def passage_answer(question: str, evidence: list[dict]) -> ProviderAnswer:
     # focus words that occur nowhere in the evidence cannot discriminate between passages
     vocabulary = set(_words(" ".join(e["text"] + " " + (e.get("section") or "") + " " + e.get("context", "")
                                      for e in evidence)))
-    focus = [t for t in focus if _covers(t, vocabulary)]
+    missing = [t for t in focus if not _covers(t, vocabulary)]
+    focus = [t for t in focus if t not in missing]
     if not cands or not focus:
         return ProviderAnswer("not_found", explanation="No evidence passage addresses the question.")
+    # "Who is the CEO of <party>?": with no value type to check, if the only words the evidence
+    # covers are a party's name or role, the asked-for detail itself is stated nowhere; quoting
+    # the party's fact would not answer the question.
+    detail = [t for t in missing if t not in ROLE_OF and t not in VERB_ROLE_OF]  # "supply" is not a detail
+    if kind is None and detail and not ids:
+        names = " ".join((e.get("meta") or {}).get("name") or "" for e in evidence if e["kind"] == "fact_card")
+        party_words = set(ROLE_OF) | set(VERB_ROLE_OF) | set(_words(names))
+        if all(_covers(t, party_words) for t in focus):
+            return ProviderAnswer("not_found", explanation=f"The documents name the party but no passage states "
+                                                           f"the requested detail ({', '.join(detail)}).")
     emb = get_embedder()
     qv = emb.query(question)
     svs = emb.passages([s for _, s, _ in cands])

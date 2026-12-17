@@ -44,6 +44,27 @@ def test_plan_ignores_role_verbs_outside_who_questions():
         "steel", "stock", "timber", "safety", "shoes"]
 
 
+def test_plan_treats_each_question_sentence_as_its_own_clause():
+    """The goods of the first question must not move to the GSTIN question that follows it."""
+    steps = plan("Who supplied our steel stock, timber and safety shoes? What GSTIN is listed for the timber supplier?")
+    assert [(s["roles"], s["gstin"]) for s in steps] == [(["seller"], False), (["seller"], True)]
+    assert steps[0]["topics"] == ["steel", "stock", "timber", "safety", "shoes"]
+    assert steps[1]["topics"] == ["timber"]
+
+
+def test_two_sentence_party_question_answers_both_parts():
+    evidence = [card("E1", "seller", "Plank Timber Co", "05PPPPP1111P1Z5", ["Pine board"], number="T-1"),
+                card("E2", "seller", "Bootmakers Ltd", "05BBBBB1111B1Z5", ["Safety shoes"], number="S-1"),
+                card("E3", "seller", "Girder Steel", "05GGGGG1111G1Z5", ["Steel angle"], number="G-1")]
+    a = answer("Who supplied our steel, pine board and safety shoes? What GSTIN is listed for the pine board supplier?",
+               evidence)
+    texts = [c.text for c in a.claims]
+    assert a.status == "answered"
+    assert sum(t.startswith("Supplier (seller):") for t in texts) == 3  # every supplier named once
+    gstin_claims = [t for t in texts if "GSTIN" in t]
+    assert len(gstin_claims) == 1 and "Plank Timber Co" in gstin_claims[0] and "05PPPPP1111P1Z5" in gstin_claims[0]
+
+
 # ------------------------------------------------------------------ party answers
 
 
@@ -86,6 +107,21 @@ def test_gstin_needing_review_is_reported_as_read_not_corrected():
 def test_role_absent_from_evidence_is_not_found():
     a = answer("Who is the consignee?", EVIDENCE)
     assert a.status == "not_found" and a.claims == []
+
+
+@pytest.mark.parametrize("question", ["Who is the CEO of Rivet Distribution?",
+                                      "What is the head office of Arc Rolling Works?"])
+def test_unstated_detail_about_a_named_party_is_not_found(question):
+    """Naming a party does not make its fact card an answer to a detail no document states."""
+    a = answer(question, EVIDENCE)
+    assert a.status == "not_found" and a.claims == []
+
+
+def test_named_party_questions_that_the_evidence_covers_are_still_answered():
+    assert answer("Rivet Distribution", EVIDENCE).status == "answered"  # exact-name lookup
+    assert answer("What did Rivet Distribution supply?", EVIDENCE).status == "answered"  # role verb, not a detail
+    a = answer("Who supplied our steel?", EVIDENCE)  # party mode is unchanged
+    assert a.status == "answered" and "Rivet Distribution" in a.claims[0].text
 
 
 # ------------------------------------------------------------------ passage answers
